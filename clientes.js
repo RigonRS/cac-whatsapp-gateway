@@ -40,4 +40,13 @@ async function acharPorTelefone(v) {
   return c ? { id: c.id, Title: c.Title, Celular: c.Celular } : null;
 }
 
-module.exports = { acharPorTelefone, atualizarCache };
+// Clientes que têm este número como INTERMEDIADOR (quem fala pelo cliente no WhatsApp).
+async function acharRepresentados(v) {
+  const alvo = chaveDe(v);
+  if (!alvo || alvo.length < 8) return [];
+  const lista = await atualizarCache();
+  return lista.filter((cli) => cli.PossuiIntermediador === 'sim' && chaveTelefone(cli.IntermediadorCelular) === alvo)
+    .map((c) => ({ id: c.id, Title: c.Title }));
+}
+
+module.exports = { acharPorTelefone, acharRepresentados, atualizarCache };

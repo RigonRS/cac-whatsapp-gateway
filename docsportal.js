@@ -213,6 +213,57 @@ async function moverVencidos(clienteId, itemIds, atendente) {
   return resultados;
 }
 
+// ---- Habitualidades (ANEXO E): procura os PDFs nas pastas do cliente e lê os registros ----
+const EXTRATOR_HAB = path.join(__dirname, 'extrator', 'extrair_habitualidade.py');
+const VERSAO_HAB = '1';
+const NOME_HABITUALIDADE = /habitualidade|anexo[\s_\-]*e\b/i;
+
+function rodarExtratorHab(caminhos) {
+  return new Promise((resolve, reject) => {
+    execFile(PYTHON, [EXTRATOR_HAB, ...caminhos], { timeout: 300000, maxBuffer: 50 * 1024 * 1024 }, (err, stdout) => {
+      if (err) return reject(new Error('extrator de habitualidade: ' + err.message));
+      try { resolve(JSON.parse(stdout)); } catch (e) { reject(new Error('extrator de habitualidade devolveu uma resposta inválida')); }
+    });
+  });
+}
+
+async function lerHabitualidadesCliente(cliente) {
+  const arvore = await graph.listarArvoreCliente(String(cliente.Title || '').trim());
+  if (!arvore) return { pasta: null, arquivos: [] };
+  const candidatos = arvore.arquivos.filter((it) => ehPdf(it.name) && NOME_HABITUALIDADE.test(it.name));
+  const arquivos = [];
+  const faltando = [];
+  for (const it of candidatos) {
+    const chave = `hab${VERSAO_HAB}:${(it.file && it.file.hashes && it.file.hashes.quickXorHash) || it.cTag || it.eTag}`;
+    const cache = db.getExtracaoDoc(it.id, chave);
+    if (cache) arquivos.push({ ...cache, id: it.id, nome: it.name, webUrl: it.webUrl, pasta: it.caminho });
+    else faltando.push({ it, chave });
+  }
+  if (faltando.length) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'habitualidade-'));
+    try {
+      const baixados = [];
+      for (const f of faltando) {
+        try {
+          const caminho = path.join(dir, `${baixados.length}.pdf`);
+          fs.writeFileSync(caminho, await graph.baixarArquivo(f.it.id));
+          baixados.push({ ...f, caminho });
+        } catch (e) { arquivos.push({ id: f.it.id, nome: f.it.name, webUrl: f.it.webUrl, pasta: f.it.caminho, ehHabitualidade: false, registros: [], erro: 'não consegui baixar: ' + e.message }); }
+      }
+      if (baixados.length) {
+        const saida = await rodarExtratorHab(baixados.map((b) => b.caminho));
+        saida.forEach((r, k) => {
+          const b = baixados[k];
+          const dados = { ehHabitualidade: !!r.ehHabitualidade, cpf: r.cpf || '', nome: r.nome || '', clube: r.clube || '', emissao: r.emissao || '', registros: r.registros || [], erro: r.erro || null };
+          db.salvarExtracaoDoc(b.it.id, b.chave, dados);
+          arquivos.push({ ...dados, id: b.it.id, nome: b.it.name, webUrl: b.it.webUrl, pasta: b.it.caminho });
+        });
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  return { pasta: arvore.pasta, arquivos };
+}
+
 // ---- Varredura de todos os clientes (em segundo plano) ----
 let varredura = null;
 
@@ -250,4 +301,4 @@ function estadoVarredura() {
   return varredura.rodando ? { ...resto, resultados: null } : { ...resto, resultados };
 }
 
-module.exports = { moverVencidos, iniciarExportacaoClubes, exportarClubesRenomeador, lerPastaCliente, clientePorId, renomear, iniciarVarredura, estadoVarredura, conferirNomes };
+module.exports = { lerHabitualidadesCliente, moverVencidos, iniciarExportacaoClubes, exportarClubesRenomeador, lerPastaCliente, clientePorId, renomear, iniciarVarredura, estadoVarredura, conferirNomes };

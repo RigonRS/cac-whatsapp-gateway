@@ -16,6 +16,7 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 
 const clientes = require('./clientes');
+const SUBPASTA_INTERMEDIADOR = 'Enviado por Intermediador';
 const graph = require('./graph');
 const db = require('./db');
 
@@ -552,11 +553,21 @@ async function processarMensagem(m, live = true) {
         // Áudios não são arquivados (a pedido) — ficam só no histórico da conversa.
         if (!fromMe && !ehGrupo && phone && conteudo.type !== 'audio') {
           const cliente = await clientes.acharPorTelefone(phone);
+          // Intermediador (quem fala pelo cliente): o arquivo vai para "Recebidos Whatsapp/Enviado por Intermediador"
+          // de cada cliente representado por este número.
+          const representados = await clientes.acharRepresentados(phone);
+          for (const r of representados) {
+            try {
+              await graph.salvarArquivoCliente(r.Title, mediaName, buffer, SUBPASTA_INTERMEDIADOR);
+              if (!savedPath) savedPath = `${graph.DOCS_PATH}/${r.Title}/${graph.SUBPASTA_RECEBIDOS}/${SUBPASTA_INTERMEDIADOR}/${mediaName}`;
+              console.log(`[wa] arquivo "${mediaName}" do intermediador salvo na pasta de ${r.Title}`);
+            } catch (e2) { console.error(`[wa] arquivar mídia do intermediador (${r.Title}):`, e2.message); }
+          }
           if (cliente) {
             await graph.salvarArquivoCliente(cliente.Title, mediaName, buffer);
             savedPath = `${graph.DOCS_PATH}/${cliente.Title}/${graph.SUBPASTA_RECEBIDOS}/${mediaName}`;
             console.log(`[wa] arquivo "${mediaName}" salvo na pasta de ${cliente.Title}`);
-          } else {
+          } else if (!representados.length) {
             console.warn(`[wa] mídia recebida de ${phone} sem cliente correspondente — não arquivada.`);
           }
         }

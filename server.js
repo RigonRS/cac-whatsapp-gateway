@@ -332,6 +332,14 @@ app.post('/docs-portal/renomear', requireAuth, async (req, res) => {
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
+// Habitualidades (ANEXO E) encontradas nas pastas do cliente
+app.get('/habitualidades/cliente/:id', requireAuth, async (req, res) => {
+  try {
+    const cliente = await docsPortal.clientePorId(req.params.id);
+    res.json(await docsPortal.lerHabitualidadesCliente(cliente));
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+
 app.post('/docs-portal/mover-vencidos', requireAuth, async (req, res) => {
   try {
     const { clienteId, itemIds } = req.body || {};

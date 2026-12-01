@@ -115,12 +115,14 @@ async function ensureFolderSite(parentPath, name) {
 
 // Salva um arquivo recebido na subpasta "Recebidos Whatsapp" da pasta do cliente.
 // title = cliente.Title (nome exato da pasta). Retorna o item criado no Graph.
-async function salvarArquivoCliente(title, filename, buffer) {
+async function salvarArquivoCliente(title, filename, buffer, subpasta) {
   await ensureFolderSite(DOCS_PATH, title);
   await ensureFolderSite(`${DOCS_PATH}/${title}`, SUBPASTA_RECEBIDOS);
+  // subpasta opcional dentro de "Recebidos Whatsapp" (ex.: "Enviado por Intermediador")
+  if (subpasta) await ensureFolderSite(`${DOCS_PATH}/${title}/${SUBPASTA_RECEBIDOS}`, subpasta);
   const t = await getMsToken();
   const siteId = await getDocsSiteId();
-  const fullPath = `${DOCS_PATH}/${title}/${SUBPASTA_RECEBIDOS}/${filename}`;
+  const fullPath = `${DOCS_PATH}/${title}/${SUBPASTA_RECEBIDOS}/${subpasta ? subpasta + '/' : ''}${filename}`;
   const url = `${GRAPH}/sites/${siteId}/drive/root:/${encPath(fullPath)}:/content`;
   const res = await fetch(url, {
     method: 'PUT',
@@ -230,4 +232,43 @@ async function moverArquivo(itemId, pastaDestinoId) {
   return res.json();
 }
 
-module.exports = { idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
+// Todos os arquivos da pasta principal do cliente e das subpastas (até "profundidade" níveis).
+// Cada item ganha "caminho" (pasta onde está). null = pasta do cliente não existe.
+async function listarArvoreCliente(title, profundidade = 3) {
+  const t = await getMsToken();
+  const siteId = await getDocsSiteId();
+  const listar = async (pasta) => {
+    let url = `${GRAPH}/sites/${siteId}/drive/root:/${encPath(pasta)}:/children?$select=id,name,size,eTag,cTag,webUrl,lastModifiedDateTime,file,folder&$top=999`;
+    const itens = [];
+    while (url) {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`listar "${pasta}": HTTP ${res.status}`);
+      const j = await res.json();
+      itens.push(...(j.value || []));
+      url = j['@odata.nextLink'] || null;
+    }
+    return itens;
+  };
+  for (const nome of [...new Set([title, title.normalize('NFC'), title.normalize('NFD')])]) {
+    const raiz = `${DOCS_PATH}/${nome}`;
+    const primeiros = await listar(raiz);
+    if (primeiros === null) continue;
+    const arquivos = [];
+    const fila = [{ pasta: raiz, itens: primeiros, nivel: 0 }];
+    while (fila.length) {
+      const { pasta, itens, nivel } = fila.shift();
+      for (const it of itens) {
+        if (it.file) arquivos.push({ ...it, caminho: pasta });
+        else if (it.folder && nivel < profundidade) {
+          const sub = await listar(`${pasta}/${it.name}`);
+          if (sub) fila.push({ pasta: `${pasta}/${it.name}`, itens: sub, nivel: nivel + 1 });
+        }
+      }
+    }
+    return { pasta: raiz, arquivos };
+  }
+  return null;
+}
+
+module.exports = { listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
