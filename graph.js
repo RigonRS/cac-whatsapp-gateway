@@ -271,4 +271,9 @@ async function listarArvoreCliente(title, profundidade = 3) {
   return null;
 }
 
-module.exports = { listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
+// Vínculos manuais número -> cadastro feitos na página do WhatsApp do Gestão
+async function getVinculosWhatsApp() {
+  return await readJson(`${DATA_FOLDER}/whatsapp_vinculos.json`);
+}
+
+module.exports = { getVinculosWhatsApp, listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };

@@ -1,7 +1,7 @@
 // ============================================================
 // CLIENTES — cache de clientes.json e casamento por telefone
 // ============================================================
-const { getClientes } = require('./graph');
+const { getClientes, getVinculosWhatsApp } = require('./graph');
 
 let _cache = [];
 let _ts = 0;
@@ -31,11 +31,34 @@ async function atualizarCache(force = false) {
   return _cache;
 }
 
-// Devolve { id, Title, Celular } do cliente cujo Celular casa, ou null.
+// Vínculos manuais (página do WhatsApp do Gestão): { chave8: { tipo: 'cliente'|'clube'|'nenhum', id } }
+let _vinc = {};
+let _vincTs = 0;
+async function vinculos() {
+  if (Date.now() - _vincTs < TTL) return _vinc;
+  try {
+    const v = await getVinculosWhatsApp();
+    _vinc = (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+    _vincTs = Date.now();
+  } catch (e) { console.error('[clientes] erro ao ler whatsapp_vinculos.json:', e.message); }
+  return _vinc;
+}
+
+// Devolve { id, Title, Celular } do cliente deste número, ou null.
+// Vínculo manual vale primeiro: "nenhum" = desvinculado pelo operador; "cliente" = aquele cliente.
+// Sem vínculo manual, casa pelo Celular do cadastro.
 async function acharPorTelefone(v) {
   const alvo = chaveDe(v);
   if (!alvo || alvo.length < 8) return null;
   const lista = await atualizarCache();
+  const vin = (await vinculos())[alvo];
+  const tipo = vin ? (typeof vin === 'string' ? 'cliente' : vin.tipo) : null;
+  if (tipo === 'nenhum') return null;
+  if (tipo === 'cliente') {
+    const id = typeof vin === 'string' ? vin : vin.id;
+    const m = lista.find((cli) => String(cli.id) === String(id));
+    if (m) return { id: m.id, Title: m.Title, Celular: m.Celular };
+  }
   const c = lista.find((cli) => chaveTelefone(cli.Celular) === alvo);
   return c ? { id: c.id, Title: c.Title, Celular: c.Celular } : null;
 }
