@@ -16,6 +16,17 @@ const agendador = require('./agendador');
 const graph = require('./graph');
 const docsPortal = require('./docsportal');
 
+// Erros não tratados (ex.: de dentro da biblioteca do WhatsApp) NÃO derrubam mais o
+// programa: antes ele reiniciava e as mensagens que estavam sendo gravadas se perdiam.
+process.on('unhandledRejection', (e) => {
+  console.error('[server] erro não tratado (promessa):', e && (e.stack || e.message || e));
+  try { wa.registrarEvento('erro-nao-tratado', (e && (e.message || String(e))) || '?'); } catch (_) {}
+});
+process.on('uncaughtException', (e) => {
+  console.error('[server] erro não tratado:', e && (e.stack || e.message || e));
+  try { wa.registrarEvento('erro-nao-tratado', (e && (e.message || String(e))) || '?'); } catch (_) {}
+});
+
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const FRONT_ORIGIN = (process.env.FRONT_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -101,6 +112,26 @@ app.get('/dados/arquivo/:nome', requireAssistente, async (req, res) => {
 app.get('/status', requireAuth, (req, res) => {
   const e = wa.getEstado();
   res.json({ conectado: e.conectado, numero: e.numero, sincronizando: e.sincronizando, saude: wa.getSaude() });
+});
+
+// Diário de diagnóstico da conexão (quedas, reconexões, mensagens ilegíveis, erros)
+app.get('/diagnostico', requireAuth, (req, res) => {
+  const e = wa.getEstado();
+  res.json({ conectado: e.conectado, numero: e.numero, saude: wa.getSaude(), eventos: wa.getDiagnostico() });
+});
+// Pede ao celular as mensagens que faltam numa conversa (chegam depois, pelo histórico)
+app.post('/recuperar', requireAuth, async (req, res) => {
+  try {
+    const jids = [].concat((req.body && (req.body.jids || req.body.jid)) || []).filter(Boolean);
+    if (!jids.length) return res.status(400).json({ error: 'jid é obrigatório' });
+    const resultados = [];
+    for (const jid of jids) {
+      try { resultados.push({ jid, ...(await wa.recuperarMensagens(String(jid), 50)) }); }
+      catch (e) { resultados.push({ jid, ok: false, erro: e.message }); }
+    }
+    console.log(`[wa] recuperar mensagens pedido por ${req.atendente}: ${jids.join(', ')}`);
+    res.json({ ok: resultados.some(r => r.ok), resultados });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/qr', requireAuth, (req, res) => {

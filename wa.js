@@ -26,6 +26,39 @@ const MEDIA_DIR = path.join(DATA_DIR, 'media');
 fs.mkdirSync(MEDIA_DIR, { recursive: true });
 
 // ============================================================
+// DIÁRIO DE DIAGNÓSTICO — guarda os últimos eventos da conexão (quedas,
+// reconexões, mensagens que não puderam ser lidas, erros) num arquivo, para
+// descobrir depois por que alguma mensagem não apareceu. Sobrevive a reinícios.
+// ============================================================
+const DIAG_FILE = path.join(DATA_DIR, 'diagnostico.json');
+const DIAG_MAX = 300;
+let DIAG = [];
+try { DIAG = JSON.parse(fs.readFileSync(DIAG_FILE, 'utf8')); if (!Array.isArray(DIAG)) DIAG = []; } catch (e) { DIAG = []; }
+let _diagTimer = null;
+function registrarEvento(tipo, detalhe) {
+  const ev = { ts: Date.now(), tipo, detalhe: detalhe ? String(detalhe).slice(0, 400) : null };
+  DIAG.push(ev);
+  if (DIAG.length > DIAG_MAX) DIAG = DIAG.slice(-DIAG_MAX);
+  console.log(`[wa][diag] ${new Date(ev.ts).toISOString()} ${tipo}${ev.detalhe ? ' — ' + ev.detalhe : ''}`);
+  // Grava no disco com um pequeno atraso (agrupa rajadas de eventos)
+  if (!_diagTimer) _diagTimer = setTimeout(() => {
+    _diagTimer = null;
+    try { fs.writeFileSync(DIAG_FILE, JSON.stringify(DIAG)); } catch (e) {}
+  }, 2000);
+}
+function getDiagnostico() { return DIAG.slice().reverse(); }
+registrarEvento('servidor-iniciado', 'o programa do WhatsApp foi (re)iniciado');
+
+// Promessa com tempo-limite: evita que um download/envio travado segure as próximas mensagens
+function comTempoLimite(promessa, ms, rotulo) {
+  let t;
+  return Promise.race([
+    promessa,
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${rotulo}: tempo esgotado (${Math.round(ms / 1000)}s)`)), ms); }),
+  ]).finally(() => clearTimeout(t));
+}
+
+// ============================================================
 // SAÚDE DA CONEXÃO — detecta sessão corrompida (Bad MAC / falha de
 // descriptografia / init queries travado) e tenta se recuperar sozinho.
 // ============================================================
@@ -105,10 +138,12 @@ function verificarSaudeConexao() {
   if (saude.reconexoesAuto.length < 3) {
     console.log(`[wa][saude] surto de ${recentes} erros de sessao em 3min sem receber mensagens — reiniciando a conexao (tentativa ${saude.reconexoesAuto.length + 1}/3).`);
     saude.reconexoesAuto.push(now);
+    registrarEvento('reinicio-automatico', `${recentes} erros de criptografia em 3 min sem receber mensagens`);
     saude.badMacTimestamps = [];
     try { sock && sock.end && sock.end(new Error('reinicio-automatico-saude')); } catch (e) {}
   } else {
     console.error('[wa][saude] erros de sessao persistentes apos 3 reconexoes — sessao corrompida. E NECESSARIO RE-PAREAR (desconectar + escanear o QR).');
+    if (!saude.precisaReparear) registrarEvento('precisa-reparear', 'erros de criptografia continuaram após 3 reconexões');
     saude.precisaReparear = true;
   }
 }
@@ -230,6 +265,10 @@ function desembrulhar(message) {
     if (msg.viewOnceMessageV2Extension?.message) { msg = msg.viewOnceMessageV2Extension.message; continue; }
     if (msg.documentWithCaptionMessage?.message) { msg = msg.documentWithCaptionMessage.message; continue; }
     if (msg.editedMessage?.message) { msg = msg.editedMessage.message; continue; }
+    if (msg.associatedChildMessage?.message) { msg = msg.associatedChildMessage.message; continue; }
+    if (msg.lottieStickerMessage?.message) { msg = msg.lottieStickerMessage.message; continue; }
+    if (msg.groupMentionedMessage?.message) { msg = msg.groupMentionedMessage.message; continue; }
+    if (msg.botInvokeMessage?.message) { msg = msg.botInvokeMessage.message; continue; }
     break;
   }
   return msg;
@@ -273,8 +312,39 @@ function extrairConteudo(m) {
   if (msg.documentMessage)
     return { type: 'document', body: msg.documentMessage.caption || '', mime: msg.documentMessage.mimetype, mediaName: msg.documentMessage.fileName };
   if (msg.stickerMessage) return { type: 'sticker', body: '', mime: msg.stickerMessage.mimetype };
+  // Vídeo redondo (recado de vídeo)
+  if (msg.ptvMessage) return { type: 'video', body: msg.ptvMessage.caption || '', mime: msg.ptvMessage.mimetype };
+  // Contato compartilhado
+  if (msg.contactMessage) return { type: 'text', body: `👤 Contato: ${msg.contactMessage.displayName || ''}${telDoVcard(msg.contactMessage.vcard)}` };
+  if (msg.contactsArrayMessage) {
+    const lista = (msg.contactsArrayMessage.contacts || []).map(c => `${c.displayName || ''}${telDoVcard(c.vcard)}`).join('; ');
+    return { type: 'text', body: `👤 Contatos: ${lista}` };
+  }
+  // Localização
+  const loc = msg.locationMessage || msg.liveLocationMessage;
+  if (loc) {
+    const nome = [loc.name, loc.address].filter(Boolean).join(' — ');
+    const lat = loc.degreesLatitude, lng = loc.degreesLongitude;
+    return { type: 'text', body: `📍 Localização${nome ? ': ' + nome : ''}${(lat != null && lng != null) ? ` https://maps.google.com/?q=${lat},${lng}` : ''}` };
+  }
+  // Enquete
+  const enq = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3 || msg.pollCreationMessageV4;
+  if (enq) return { type: 'text', body: `📊 Enquete: ${enq.name || ''}${(enq.options || []).length ? ' (' + enq.options.map(o => o.optionName).join(' / ') + ')' : ''}` };
+  // Evento / respostas de botões e listas
+  if (msg.eventMessage) return { type: 'text', body: `📅 Evento: ${msg.eventMessage.name || ''}` };
+  if (msg.buttonsResponseMessage) return { type: 'text', body: msg.buttonsResponseMessage.selectedDisplayText || msg.buttonsResponseMessage.selectedButtonId || '[resposta de botão]' };
+  if (msg.templateButtonReplyMessage) return { type: 'text', body: msg.templateButtonReplyMessage.selectedDisplayText || '[resposta de botão]' };
+  if (msg.listResponseMessage) return { type: 'text', body: msg.listResponseMessage.title || msg.listResponseMessage.singleSelectReply?.selectedRowId || '[resposta de lista]' };
+  if (msg.interactiveResponseMessage) return { type: 'text', body: msg.interactiveResponseMessage.body?.text || '[resposta]' };
   return { type: 'other', body: '' };
 }
+// Telefone de um cartão de contato (vCard)
+function telDoVcard(v) {
+  const m = String(v || '').match(/TEL[^:]*:([+\d\s()-]+)/i);
+  return m ? ` (${m[1].trim()})` : '';
+}
+// Conteúdos técnicos que não são mensagem para mostrar (não precisam ir ao diário)
+const _CHAVES_TECNICAS = new Set(['messageContextInfo', 'senderKeyDistributionMessage', 'reactionMessage', 'pollUpdateMessage', 'albumMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage', 'protocolMessage', 'deviceSentMessage', 'callLogMesssage', 'callLogMessage', 'secretEncryptedMessage', 'encEventResponseMessage', 'eventResponseMessage']);
 
 // Descobre o telefone real. Para jid @lid (privacidade), tenta o número alternativo.
 async function resolverPhone(jid, m) {
@@ -397,6 +467,7 @@ async function conectar() {
       saude.ultimaConexao = Date.now();
       handlers.onStatus(estado);
       console.log('[wa] conectado como', estado.numero);
+      registrarEvento('conectado', estado.numero || '');
       // Corrige conversas cujo nome ficou com o nome do próprio número (bug antigo)
       meuNome = sock?.user?.name || sock?.user?.verifiedName || meuNome;
       if (meuNome) { try { const n = db.limparNomeDono(meuNome); if (n) console.log(`[wa] ${n} nome(s) contaminado(s) corrigido(s)`); } catch (e) {} }
@@ -405,6 +476,7 @@ async function conectar() {
       estado.conectado = false;
       marcarSyncFim();
       const code = lastDisconnect?.error?.output?.statusCode;
+      registrarEvento('desconectado', `código ${code || '?'} — ${lastDisconnect?.error?.message || 'sem detalhe'}`);
       handlers.onStatus(estado);
       if (code === DisconnectReason.loggedOut || _logoutIntencional) {
         _logoutIntencional = false;
@@ -425,7 +497,7 @@ async function conectar() {
     for (const m of (messages || [])) {
       try { if (await processarMensagem(m, false)) n++; } catch (e) {}
     }
-    if (n) { console.log(`[wa] histórico importado: ${n} mensagens${typeof progress === 'number' ? ` (${progress}%)` : ''}`); handlers.onRefresh(); }
+    if (n) { console.log(`[wa] histórico importado: ${n} mensagens${typeof progress === 'number' ? ` (${progress}%)` : ''}`); registrarEvento('historico-recebido', `${n} mensagens gravadas`); handlers.onRefresh(); }
     if (isLatest) marcarSyncFim();
   });
 
@@ -435,7 +507,10 @@ async function conectar() {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify' && type !== 'append') return;
     for (const m of messages) {
-      try { await processarMensagem(m, true); } catch (e) { console.error('[wa] processar:', e.message); }
+      try { await processarMensagem(m, true); } catch (e) {
+        console.error('[wa] processar:', e.message);
+        registrarEvento('erro-ao-processar', `${m?.key?.remoteJid || '?'} — ${e.message}`);
+      }
     }
   });
 
@@ -496,7 +571,13 @@ async function conectar() {
 async function processarMensagem(m, live = true) {
   const jid = m.key.remoteJid || '';
   if (!jid || jid === 'status@broadcast' || jid.endsWith('@newsletter')) return false;
-  if (!m.message) return false;
+  if (!m.message) {
+    // CIPHERTEXT (stub 2) = chegou, mas o WhatsApp não conseguiu descriptografar neste aparelho.
+    // Antes era descartada sem aviso. Agora fica um aviso no lugar; se o celular reenviar
+    // e der certo, o aviso é substituído pela mensagem de verdade (mesmo id).
+    if (m.messageStubType === 2 || m.messageStubType === 'CIPHERTEXT') return registrarIlegivel(m, jid, live);
+    return false;
+  }
   m.message = desembrulhar(m.message);   // trata documento-com-legenda, efêmeras, etc.
   // Aviso de mensagem apagada para todos (REVOKE = 0) ou editada (MESSAGE_EDIT = 14):
   // não é uma mensagem nova, só altera a mensagem original.
@@ -514,7 +595,11 @@ async function processarMensagem(m, live = true) {
   const ts = Number(m.messageTimestamp) || Math.floor(Date.now() / 1000);
   const pushName = m.pushName || null;
   const conteudo = extrairConteudo(m);
-  if (conteudo.type === 'other') return false;
+  if (conteudo.type === 'other') {
+    const chaves = Object.keys(m.message || {}).filter(k => !_CHAVES_TECNICAS.has(k));
+    if (chaves.length && live) registrarEvento('tipo-nao-suportado', `${jid} — ${chaves.join(', ')}`);
+    return false;
+  }
   const phone = ehGrupo ? null : await resolverPhone(jid, m);
   // Em conversa 1-a-1, o pushName de uma mensagem NOSSA é o nome do próprio número.
   // Aprende esse nome e limpa conversas que ficaram com ele (correção do bug antigo).
@@ -533,13 +618,36 @@ async function processarMensagem(m, live = true) {
   let savedPath = null, mediaName = conteudo.mediaName || null, mediaUrl = null;
   const ehMidia = ['image', 'video', 'audio', 'document', 'sticker'].includes(conteudo.type);
 
+  // Citação/resposta a outra mensagem
+  const ctx = getContextInfo(m.message);
+  let replyId = null, replyBody = null;
+  if (ctx && ctx.quotedMessage) {
+    replyId = ctx.stanzaId || null;
+    replyBody = textoDeMensagem(ctx.quotedMessage).slice(0, 140) || null;
+  }
+  const montarRegistro = () => ({
+    id: m.key.id, jid, phone, fromMe,
+    body: conteudo.body, type: conteudo.type,
+    mediaName, mediaUrl, savedPath, ts,
+    author: fromMe ? 'sistema' : (ehGrupo ? pushName : null), nomeContato,
+    raw: rawJSON(m.key, m.message),
+    replyId, replyBody,
+  });
+
+  let jaGravada = false;
   if (ehMidia && live) {
+    // Salva já (sem o arquivo): a mensagem nunca se perde, mesmo que o download demore/falhe.
+    if (!mediaName) mediaName = nomeArquivoPadrao(conteudo.type, conteudo.mime, ts, m.key.id);
+    const r0 = db.registrarMensagem(montarRegistro());
+    // Mesma mensagem entregue de novo (reconexão) e o arquivo já foi baixado: não baixa/arquiva outra vez
+    if (r0 === 'repetida') { const ja = db.getMensagem(m.key.id); if (ja && ja.media_url) return false; }
+    jaGravada = true;
     // Baixa a mídia. Arquivos ENCAMINHADOS costumam falhar na 1ª tentativa
     // (o WhatsApp precisa re-hospedar a mídia original), então tentamos algumas vezes.
     let buffer = null;
     for (let tent = 1; tent <= 3 && !buffer; tent++) {
       try {
-        buffer = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+        buffer = await comTempoLimite(downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 60000, 'download da mídia');
       } catch (e) {
         console.error(`[wa] download mídia (tentativa ${tent}/3):`, e.message);
         if (tent < 3) await new Promise(r => setTimeout(r, 1500 * tent));
@@ -552,19 +660,19 @@ async function processarMensagem(m, live = true) {
         // Só arquiva na pasta do cliente em conversas 1-a-1 (grupo não tem um único cliente).
         // Áudios não são arquivados (a pedido) — ficam só no histórico da conversa.
         if (!fromMe && !ehGrupo && phone && conteudo.type !== 'audio') {
-          const cliente = await clientes.acharPorTelefone(phone);
+          const cliente = await comTempoLimite(clientes.acharPorTelefone(phone), 30000, 'busca do cliente');
           // Intermediador (quem fala pelo cliente): o arquivo vai para "Recebidos Whatsapp/Enviado por Intermediador"
           // de cada cliente representado por este número.
-          const representados = await clientes.acharRepresentados(phone);
+          const representados = await comTempoLimite(clientes.acharRepresentados(phone), 30000, 'busca dos representados');
           for (const r of representados) {
             try {
-              await graph.salvarArquivoCliente(r.Title, mediaName, buffer, SUBPASTA_INTERMEDIADOR);
+              await comTempoLimite(graph.salvarArquivoCliente(r.Title, mediaName, buffer, SUBPASTA_INTERMEDIADOR), 120000, 'envio à pasta');
               if (!savedPath) savedPath = `${graph.DOCS_PATH}/${r.Title}/${graph.SUBPASTA_RECEBIDOS}/${SUBPASTA_INTERMEDIADOR}/${mediaName}`;
               console.log(`[wa] arquivo "${mediaName}" do intermediador salvo na pasta de ${r.Title}`);
             } catch (e2) { console.error(`[wa] arquivar mídia do intermediador (${r.Title}):`, e2.message); }
           }
           if (cliente) {
-            await graph.salvarArquivoCliente(cliente.Title, mediaName, buffer);
+            await comTempoLimite(graph.salvarArquivoCliente(cliente.Title, mediaName, buffer), 120000, 'envio à pasta');
             savedPath = `${graph.DOCS_PATH}/${cliente.Title}/${graph.SUBPASTA_RECEBIDOS}/${mediaName}`;
             console.log(`[wa] arquivo "${mediaName}" salvo na pasta de ${cliente.Title}`);
           } else if (!representados.length) {
@@ -574,31 +682,58 @@ async function processarMensagem(m, live = true) {
       } catch (e) { console.error('[wa] arquivar mídia:', e.message); }
     } else {
       console.error(`[wa] não foi possível baixar a mídia (${conteudo.type}) da mensagem ${m.key.id}.`);
+      registrarEvento('midia-nao-baixada', `${phone || jid} — ${conteudo.type} (a mensagem aparece, mas sem o arquivo)`);
     }
   }
 
-  // Citação/resposta a outra mensagem
-  const ctx = getContextInfo(m.message);
-  let replyId = null, replyBody = null;
-  if (ctx && ctx.quotedMessage) {
-    replyId = ctx.stanzaId || null;
-    replyBody = textoDeMensagem(ctx.quotedMessage).slice(0, 140) || null;
-  }
-
-  const registro = {
-    id: m.key.id, jid, phone, fromMe,
-    body: conteudo.body, type: conteudo.type,
-    mediaName, mediaUrl, savedPath, ts,
-    author: fromMe ? 'sistema' : (ehGrupo ? pushName : null), nomeContato,
-    raw: rawJSON(m.key, m.message),
-    replyId, replyBody,
-  };
-  db.registrarMensagem(registro);
+  const registro = montarRegistro();
+  if (jaGravada) db.atualizarMidia(registro.id, registro.mediaName, registro.mediaUrl, registro.savedPath);
+  else db.registrarMensagem(registro);
   // Recebeu/processou uma mensagem de verdade: a conexão está saudável.
   saude.ultimaMsgRecebida = Date.now();
   if (saude.precisaReparear) saude.precisaReparear = false;
   if (live) handlers.onMessage(registro);
   return true;
+}
+
+// Grava um aviso no lugar de uma mensagem que não pôde ser descriptografada
+async function registrarIlegivel(m, jid, live) {
+  const fromMe = !!m.key.fromMe;
+  const ehGrupo = jid.endsWith('@g.us');
+  const ts = Number(m.messageTimestamp) || Math.floor(Date.now() / 1000);
+  let phone = null;
+  try { phone = ehGrupo ? null : await resolverPhone(jid, m); } catch (e) {}
+  const registro = {
+    id: m.key.id, jid, phone, fromMe,
+    body: '⚠️ Esta mensagem não pôde ser lida pelo sistema (falha de criptografia do WhatsApp). Confira no celular — se o celular reenviar, ela aparece aqui sozinha.',
+    type: 'indecifravel', mediaName: null, mediaUrl: null, savedPath: null, ts,
+    author: fromMe ? 'sistema' : (ehGrupo ? (m.pushName || null) : null),
+    nomeContato: ehGrupo ? await nomeGrupo(jid) : (fromMe ? nomeSalvo(jid, phone) : (m.pushName || nomeSalvo(jid, phone))),
+    raw: rawJSON(m.key, null), replyId: null, replyBody: null,
+  };
+  const r = db.registrarMensagem(registro);
+  if (r === 'nova') {
+    saude.ultimoErroDecrypt = Date.now();
+    registrarEvento('mensagem-ilegivel', `${phone || jid} ${fromMe ? '(enviada pelo celular)' : '(recebida)'} — ${(m.messageStubParameters || []).join(' ') || 'sem detalhe'}`);
+    if (live) handlers.onMessage(registro);
+  }
+  return r === 'nova';
+}
+
+// Pede ao CELULAR as mensagens anteriores à última que temos desta conversa
+// (preenche buracos: mensagens que chegaram no celular mas não aqui).
+// O resultado chega depois, pelo evento de histórico (messaging-history.set).
+async function recuperarMensagens(jid, qtd = 50) {
+  if (!sock || !estado.conectado) throw new Error('WhatsApp não está conectado.');
+  if (typeof sock.fetchMessageHistory !== 'function') throw new Error('Esta versão da conexão não permite buscar mensagens no celular.');
+  const ancora = db.ultimaMensagemComChave(jid);
+  if (!ancora) throw new Error('Conversa sem mensagens de referência para buscar.');
+  let key = null;
+  try { key = JSON.parse(ancora.raw).key; } catch (e) {}
+  if (!key || !key.id) throw new Error('Conversa sem mensagens de referência para buscar.');
+  const pedido = await sock.fetchMessageHistory(qtd, { remoteJid: key.remoteJid || jid, fromMe: !!key.fromMe, id: key.id }, Number(ancora.ts) * 1000);
+  registrarEvento('recuperacao-pedida', `${jid} — até ${qtd} mensagens antes de ${new Date(ancora.ts * 1000).toISOString()}`);
+  return { ok: true, pedido: pedido || null };
 }
 
 async function sendText(jid, texto, quoted, extra) {
@@ -759,4 +894,4 @@ function initWA(h) {
   conectar().catch((e) => console.error('[wa] erro ao conectar:', e.message));
 }
 
-module.exports = { assinarPresenca, apagarParaTodos, apagarParaMim, editarTexto, initWA, sendText, sendMedia, forward, avatarUrl, getEstado, getSaude, logout, listarGrupos, enviarParaGrupo };
+module.exports = { registrarEvento, getDiagnostico, recuperarMensagens, assinarPresenca, apagarParaTodos, apagarParaMim, editarTexto, initWA, sendText, sendMedia, forward, avatarUrl, getEstado, getSaude, logout, listarGrupos, enviarParaGrupo };

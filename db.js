@@ -86,7 +86,21 @@ const stmtInsertMsg = db.prepare(`
   VALUES (@id, @jid, @phone, @from_me, @body, @type, @media_name, @media_url, @saved_path, @ts, @author, @raw, @reply_id, @reply_body)
 `);
 
+// Grava a mensagem. Retorna 'nova', 'substituida' (trocou o aviso de mensagem ilegível
+// pela mensagem de verdade) ou 'repetida' (já existia: não mexe na conversa de novo,
+// senão o contador de não lidas subia duas vezes para a mesma mensagem).
 function registrarMensagem(msg) {
+  const existente = msg.id ? db.prepare(`SELECT type FROM messages WHERE id = ?`).get(msg.id) : null;
+  if (existente) {
+    if (existente.type !== 'indecifravel' || msg.type === 'indecifravel') return 'repetida';
+    db.prepare(`UPDATE messages SET body = ?, type = ?, media_name = ?, media_url = ?, saved_path = ?, raw = ?, reply_id = ?, reply_body = ?, phone = COALESCE(?, phone) WHERE id = ?`)
+      .run(msg.body || '', msg.type || 'text', msg.mediaName || null, msg.mediaUrl || null, msg.savedPath || null, msg.raw || null, msg.replyId || null, msg.replyBody || null, msg.phone || null, msg.id);
+    const chat = db.prepare(`SELECT last_ts FROM chats WHERE jid = ?`).get(msg.jid);
+    if (chat && Number(chat.last_ts) === Number(msg.ts)) {
+      db.prepare(`UPDATE chats SET last_message = ? WHERE jid = ?`).run(resumoMsg(msg), msg.jid);
+    }
+    return 'substituida';
+  }
   stmtInsertMsg.run({
     id: msg.id,
     jid: msg.jid,
@@ -103,17 +117,30 @@ function registrarMensagem(msg) {
     reply_id: msg.replyId || null,
     reply_body: msg.replyBody || null,
   });
-  const resumo = (msg.type && msg.type !== 'text' && msg.type !== 'other')
-    ? `[${msg.type}] ${msg.body || msg.mediaName || ''}`.trim()
-    : (msg.body || '');
   stmtUpsertChat.run({
     jid: msg.jid,
     name: msg.nomeContato || null,
     phone: msg.phone || null,
-    last_message: resumo,
+    last_message: resumoMsg(msg),
     last_ts: msg.ts,
     unread: msg.fromMe ? 0 : 1,
   });
+  return 'nova';
+}
+function resumoMsg(msg) {
+  if (msg.type === 'indecifravel') return '⚠️ Mensagem não lida pelo sistema — confira no celular';
+  return (msg.type && msg.type !== 'text' && msg.type !== 'other')
+    ? `[${msg.type}] ${msg.body || msg.mediaName || ''}`.trim()
+    : (msg.body || '');
+}
+// Completa a mídia de uma mensagem que foi gravada antes do download terminar
+function atualizarMidia(id, mediaName, mediaUrl, savedPath) {
+  db.prepare(`UPDATE messages SET media_name = COALESCE(?, media_name), media_url = COALESCE(?, media_url), saved_path = COALESCE(?, saved_path) WHERE id = ?`)
+    .run(mediaName || null, mediaUrl || null, savedPath || null, id);
+}
+// Mensagem mais recente da conversa que tem a chave original (para pedir ao celular as anteriores)
+function ultimaMensagemComChave(jid) {
+  return db.prepare(`SELECT id, ts, raw FROM messages WHERE jid = ? AND raw IS NOT NULL AND type != 'indecifravel' ORDER BY ts DESC LIMIT 1`).get(jid);
 }
 
 function listarChats() {
@@ -224,4 +251,4 @@ function salvarExtracaoDoc(itemId, chave, dados) {
     .run(itemId, chave, JSON.stringify(dados), Date.now());
 }
 
-module.exports = { marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };
+module.exports = { atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };
