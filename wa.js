@@ -156,6 +156,7 @@ function getSaude() {
     ultimaMsgRecebida: saude.ultimaMsgRecebida,
     minutosSemReceber: saude.ultimaMsgRecebida ? Math.round((now - saude.ultimaMsgRecebida) / 60000) : null,
     reconexoesAuto30min: saude.reconexoesAuto.length,
+    statusConfirmados: saude.statusConfirmados || 0,
   };
 }
 
@@ -451,6 +452,33 @@ async function conectar() {
   // os eventos que ainda dispararem neste (antigo) são ignorados — evita laço de
   // reconexão em que um socket descartado reagenda e mata o socket novo.
   const thisSock = sock;
+
+  // CORREÇÃO DO "CONECTADO, MAS SURDO" (defeito da biblioteca Baileys 7.0.0-rc14):
+  // o WhatsApp passou a mandar avisos <status> para aparelhos conectados, e a biblioteca
+  // não responde "recebido" (ack). Enquanto isso, o WhatsApp SEGURA as mensagens novas
+  // desta conexão e, ~50 min depois, derruba a conexão ("stream errored out" com
+  // <ack class="status">) — e o ciclo se repete. Aqui respondemos o ack nós mesmos,
+  // com os mesmos campos que a biblioteca usa para os outros avisos.
+  let _statusAckLogado = false;
+  if (sock.ws && typeof sock.ws.on === 'function' && typeof sock.sendNode === 'function') {
+    sock.ws.on('CB:status', (node) => {
+      if (thisSock !== sock) return;
+      try {
+        const a = (node && node.attrs) || {};
+        if (!a.id || !a.from) return;
+        const attrs = { id: a.id, to: a.from, class: 'status' };
+        if (a.type) attrs.type = a.type;
+        if (a.participant) attrs.participant = a.participant;
+        if (a.recipient) attrs.recipient = a.recipient;
+        Promise.resolve(thisSock.sendNode({ tag: 'ack', attrs }))
+          .catch((e) => console.error('[wa] ack de <status>:', e && e.message));
+        saude.statusConfirmados = (saude.statusConfirmados || 0) + 1;
+        if (!_statusAckLogado) { _statusAckLogado = true; registrarEvento('status-confirmado', 'aviso <status> do WhatsApp respondido (correção do "conectado, mas surdo")'); }
+      } catch (e) { console.error('[wa] ack de <status>:', e.message); }
+    });
+  } else {
+    registrarEvento('erro-ao-processar', 'não foi possível instalar a correção do <status> (biblioteca diferente do esperado)');
+  }
 
   sock.ev.on('creds.update', saveCreds);
 
