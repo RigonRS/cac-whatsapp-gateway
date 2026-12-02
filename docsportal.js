@@ -13,7 +13,7 @@ const db = require('./db');
 const PYTHON = process.env.PYTHON_BIN || 'python3';
 const EXTRATOR = path.join(__dirname, 'extrator', 'extrair_documentos.py');
 // Mude quando o extrator mudar: invalida o cache das leituras antigas.
-const VERSAO_EXTRATOR = '4';
+const VERSAO_EXTRATOR = '5';
 // Com OCR (PDFs sem texto) cada lote pode demorar mais: lotes menores e mais tempo.
 const PDFS_POR_LOTE = 8;
 

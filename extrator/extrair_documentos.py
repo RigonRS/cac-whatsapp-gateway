@@ -94,6 +94,9 @@ def todas_tabelas(pdf):
 def tipo_documento(tn, texto):
     if "autorizacao de controle de especies exoticas invasoras" in tn:
         return "simaf"
+    # Declaração de Filiação (Anexo B) — o título fica no começo do documento
+    if "declaracao de filiacao" in "\n".join(tn.split("\n")[:15]):
+        return "filiacao"
     if "guia de trafego" in tn or re.search(r"\bgte\s*n", tn):
         return "gt"
     if "laudo psicologico" in tn or ("avaliacao psicologica" in tn and "manuseio de arma" in tn):
@@ -497,11 +500,113 @@ def extrair_ctf(texto, tn, pdf):
 
 
 # ---------------------------------------------------------------------------
+# Declaração de Filiação (Anexo B) — modelos Voope Clubes e Clube Independência
+# ---------------------------------------------------------------------------
+
+CNPJ_RE = r"(\d{2}\.?\d{3}\.?\d{3}[./]?\d{4}-?\d{2})"
+_MES_RE = r"(\d{1,2})\s+de\s+(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4})"
+
+
+def _fmt_cnpj(v):
+    d = so_digitos(v)
+    return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}" if len(d) == 14 else ""
+
+
+def _fmt_cpf(v):
+    d = so_digitos(v)
+    return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}" if len(d) == 11 else ""
+
+
+def _data_qualquer(txt):
+    """'13/07/2023' ou '13 de novembro de 2015' -> ISO."""
+    if not txt:
+        return None
+    m = re.search(DATE, txt)
+    if m:
+        return iso(m.group(1))
+    m = re.search(_MES_RE, R.norm(txt))
+    if m:
+        return f"{m.group(3)}-{MESES[m.group(2).replace('ç', 'c')]}-{int(m.group(1)):02d}"
+    return None
+
+
+def extrair_filiacao(texto, tn, pdf):
+    """Modelos: Anexo B em tabela/linhas (Voope, ICT, CT12, Nativo, Santo Expedito...) e
+    o texto corrido ('inscrito nesta Entidade sob nº 201, datado de 27/09/2024')."""
+    c = {"clube_nome": "", "clube_cnpj": "", "clube_cr": "", "clube_cr_validade": None, "clube_endereco": "",
+         "numero_filiacao": "", "data_filiacao": None, "cpf": "", "nome": "",
+         "data_declaracao": None, "validade": None}
+    m = re.search(r"Dados\s+do\s+(Requerente|Atirador)", texto, re.IGNORECASE)
+    ent = texto[:m.start()] if m else texto
+    req = texto[m.start():] if m else texto
+
+    # Nome do clube e do requerente: pela tabela (linha "Nome | ... | CNPJ/CPF"), senão pelo texto
+    for tab in todas_tabelas(pdf):
+        for lin in tab or []:
+            cel = [limpa(x) for x in (lin or []) if x]
+            if len(cel) >= 3 and R.norm(cel[0]).strip(" :") == "nome":
+                resto = R.norm(" ".join(cel[2:]))
+                if "cnpj" in resto and not c["clube_nome"]:
+                    c["clube_nome"] = cel[1]
+                elif "cpf" in resto and not c["nome"]:
+                    c["nome"] = cel[1]
+    if not c["clube_nome"]:
+        c["clube_nome"] = limpa(busca(r"Nome:?[ \t]*([^\n]+?)[ \t]+CNPJ", ent))
+    if not c["clube_nome"]:   # texto corrido: "O CLUBE X inscrito no CNPJ ..."
+        c["clube_nome"] = limpa(busca(r"\b(?:O|A|A/O)\s+([^\n]{4,120}?),?\s+inscrit[oa]\s+no\s+CNPJ", texto))
+    if not c["nome"]:
+        c["nome"] = limpa(busca(r"Nome:?[ \t]*([^\n]+?)[ \t]+CPF", req))
+
+    c["clube_cnpj"] = _fmt_cnpj(busca(r"CNPJ[^\d\n]{0,25}" + CNPJ_RE, ent)) or _fmt_cnpj(busca(r"CNPJ[^\d]{0,25}" + CNPJ_RE, texto))
+    mcr = (re.search(r"(?:Certificado\s+(?:de\s+Registro)?|CR)\s*(?:n\S{0,2})?\s*:?\s*(\d{4,})\s+Data:?\s*" + DATE, ent, re.IGNORECASE)
+           or re.search(r"(?:Certificado\s+de\s+Registro|CR)\s*(?:n\S{0,2})?\s*:?\s*(\d{4,})", ent, re.IGNORECASE))
+    if mcr:
+        c["clube_cr"] = mcr.group(1)
+        if mcr.lastindex and mcr.lastindex >= 2:
+            c["clube_cr_validade"] = iso(mcr.group(2))
+    c["clube_endereco"] = limpa(busca(r"Endere[cç]o:?[ \t]*([^\n]+)", ent))
+
+    # Nº e data da filiação
+    mf = re.search(r"Filia\S*[\s\S]{0,60}?N[uú]mero\s*:?\s*([0-9][\w./-]*)(?:[ \t]+Data\s*:?[ \t]*" + DATE + ")?", texto, re.IGNORECASE)
+    if mf:
+        c["numero_filiacao"], c["data_filiacao"] = mf.group(1).strip(), (iso(mf.group(2)) if mf.group(2) else None)
+    mt = re.search(r"(?:inscrit[oa]\s+nesta\s+entidade\s+sob\s+(?:o\s+)?n\S{0,2}|matr[ií]cula)\s*([0-9][\w./-]*)[\s,]*(?:datad[oa]\s+de|em)\s+([^\n]{0,40})", texto, re.IGNORECASE)
+    if mt:
+        if not c["numero_filiacao"]:
+            c["numero_filiacao"] = mt.group(1).strip(" .,")
+        if not c["data_filiacao"]:
+            c["data_filiacao"] = _data_qualquer(mt.group(2))
+
+    c["cpf"] = busca(r"(\d{3}\.\d{3}\.\d{3}-\d{2})", req) or _fmt_cpf(busca(r"CPF[^\d\n]{0,10}(\d{11})\b", req))
+
+    # Data da declaração: a ÚLTIMA data por extenso (a 1ª costuma ser a do decreto, 21 de julho de 2023)
+    extenso = [x for x in re.findall(_MES_RE.replace("mar[cç]o", "marco"), tn)
+               if (int(x[0]), x[1], x[2]) != (21, "julho", "2023")]   # data do Decreto 11.615
+    if extenso:
+        d, mes, a = extenso[-1]
+        c["data_declaracao"] = f"{a}-{MESES[mes]}-{int(d):02d}"
+    else:   # "Lagoa Vermelha, 01/07/2026"
+        md = re.findall(r"^[^\d\n]{3,40},\s*" + DATE + r"\s*\.?\s*$", texto, re.MULTILINE)
+        if md:
+            c["data_declaracao"] = iso(md[-1])
+    c["validade"] = iso(busca(r"validade\s+at[ée]\s+a\s+data:?\s*" + DATE, texto))
+
+    avisos = []
+    if not c["numero_filiacao"]:
+        avisos.append("Filiação: não encontrei o número da filiação.")
+    if not c["data_filiacao"]:
+        avisos.append("Filiação: não encontrei a data da filiação.")
+    if not c["clube_nome"] and not c["clube_cnpj"]:
+        avisos.append("Filiação: não identifiquei o clube.")
+    return c, avisos
+
+
+# ---------------------------------------------------------------------------
 # Principal
 # ---------------------------------------------------------------------------
 
 EXTRATORES = {"craf": extrair_craf, "gt": extrair_gt, "simaf": extrair_simaf, "ctf": extrair_ctf,
-              "ap": extrair_ap, "tt": extrair_tt}
+              "ap": extrair_ap, "tt": extrair_tt, "filiacao": extrair_filiacao}
 
 
 def processar(caminho):

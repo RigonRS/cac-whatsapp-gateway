@@ -345,7 +345,7 @@ function telDoVcard(v) {
   return m ? ` (${m[1].trim()})` : '';
 }
 // Conteúdos técnicos que não são mensagem para mostrar (não precisam ir ao diário)
-const _CHAVES_TECNICAS = new Set(['messageContextInfo', 'senderKeyDistributionMessage', 'reactionMessage', 'pollUpdateMessage', 'albumMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage', 'protocolMessage', 'deviceSentMessage', 'callLogMesssage', 'callLogMessage', 'secretEncryptedMessage', 'encEventResponseMessage', 'eventResponseMessage']);
+const _CHAVES_TECNICAS = new Set(['messageContextInfo', 'senderKeyDistributionMessage', 'reactionMessage', 'pollUpdateMessage', 'albumMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage', 'protocolMessage', 'deviceSentMessage', 'callLogMesssage', 'callLogMessage', 'secretEncryptedMessage', 'encEventResponseMessage', 'eventResponseMessage', 'messageHistoryNotice', 'messageHistoryBundle']);
 
 // Descobre o telefone real. Para jid @lid (privacidade), tenta o número alternativo.
 async function resolverPhone(jid, m) {
