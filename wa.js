@@ -241,7 +241,8 @@ const EXT_POR_MIME = {
 };
 
 function nomeArquivoPadrao(tipo, mime, ts, id) {
-  const ext = EXT_POR_MIME[mime] || (mime && mime.split('/')[1]) || 'bin';
+  const mt = String(mime || '').split(';')[0].trim().toLowerCase();
+  const ext = EXT_POR_MIME[mt] || (mt && mt.split('/')[1]) || 'bin';
   const data = new Date(ts * 1000).toISOString().replace(/[:.]/g, '-').slice(0, 19);
   // Sufixo único (parte do id da mensagem) para não sobrescrever quando várias
   // mídias chegam no mesmo segundo (ex.: várias imagens enviadas juntas)
@@ -560,6 +561,8 @@ async function conectar() {
       try {
         const id = u.key?.id; const jid = u.key?.remoteJid; const up = u.update || {};
         if (!id) continue;
+        // Tiques: enviada / entregue / lida / ouvida
+        if (up.status != null) aplicarStatus(id, jid, up.status);
         if (up.message === null && (up.messageStubType === 1 || up.messageStubType === 'REVOKE')) {
           aplicarApagada(id, jid);
         } else if (up.message) {
@@ -660,6 +663,7 @@ async function processarMensagem(m, live = true) {
     author: fromMe ? 'sistema' : (ehGrupo ? pushName : null), nomeContato,
     raw: rawJSON(m.key, m.message),
     replyId, replyBody,
+    status: fromMe ? (Number(m.status) || null) : null,
   });
 
   let jaGravada = false;
@@ -771,7 +775,7 @@ async function sendText(jid, texto, quoted, extra) {
   const r = await sock.sendMessage(alvo, { text: texto, ...(extra || {}) }, opts);
   _guardarEnviada(r.key.id, r.message);
   saude.ultimaMsgEnviada = Date.now();
-  return { id: r.key.id, jid: alvo, phone: alvo.endsWith('@s.whatsapp.net') ? alvo.split('@')[0] : null, fromMe: true, body: texto, type: 'text', ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message) };
+  return { id: r.key.id, jid: alvo, phone: alvo.endsWith('@s.whatsapp.net') ? alvo.split('@')[0] : null, fromMe: true, body: texto, type: 'text', ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message), status: 2 };
 }
 
 async function sendMedia(jid, filename, mimetype, buffer, caption, extra) {
@@ -787,7 +791,7 @@ async function sendMedia(jid, filename, mimetype, buffer, caption, extra) {
   _guardarEnviada(r.key.id, r.message);
   saude.ultimaMsgEnviada = Date.now();
   const mediaUrl = salvarMediaLocal(r.key.id, filename, buffer);
-  return { id: r.key.id, jid: alvo, phone: alvo.endsWith('@s.whatsapp.net') ? alvo.split('@')[0] : null, fromMe: true, body: caption || '', type: tipo, mediaName: filename, mediaUrl, ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message) };
+  return { id: r.key.id, jid: alvo, phone: alvo.endsWith('@s.whatsapp.net') ? alvo.split('@')[0] : null, fromMe: true, body: caption || '', type: tipo, mediaName: filename, mediaUrl, ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message), status: 2 };
 }
 
 // ---- Apagar / editar mensagem ----
@@ -798,6 +802,15 @@ function chaveDaMensagem(msg) {
 }
 function aplicarApagada(id, jid, live = true) {
   if (db.marcarApagada(id) && live) handlers.onMessageUpdate({ id, jid, deleted: true });
+}
+// Tique de entrega de uma mensagem nossa (só sobe: entregue não volta a "enviada")
+function aplicarStatus(id, jid, status) {
+  const st = Number(status);
+  if (!Number.isFinite(st)) return;
+  try {
+    const r = db.atualizarStatus(id, st);
+    if (r) handlers.onMessageUpdate({ id, jid: r.jid || jid, status: r.status });
+  } catch (e) {}
 }
 function aplicarEdicao(id, jid, body, ts, live = true) {
   if (!body) return;
@@ -861,7 +874,7 @@ async function forward(toJid, msg) {
       saude.ultimaMsgEnviada = Date.now();
       return { id: r.key.id, jid: alvo, phone: alvo.endsWith('@s.whatsapp.net') ? alvo.split('@')[0] : null, fromMe: true,
         body: msg.body || '', type: tipo, mediaName: msg.media_name || null, mediaUrl: msg.media_url || null,
-        ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message) };
+        ts: Math.floor(Date.now() / 1000), author: 'sistema', raw: rawJSON(r.key, r.message), status: 2 };
     }
   } catch (e) { console.warn('[wa] encaminhar (original):', e.message); }
   // 2º) Reenvia o conteúdo, marcado como encaminhado

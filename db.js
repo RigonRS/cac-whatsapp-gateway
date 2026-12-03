@@ -69,6 +69,19 @@ addCol('messages', 'hidden', 'INTEGER');
 addCol('chats', 'resolved_ts', 'INTEGER');
 addCol('chats', 'report_count', 'INTEGER');
 addCol('chats', 'report_count_ts', 'INTEGER');
+// Confirmação de entrega (tiques): 0 erro, 1 pendente, 2 enviada (servidor),
+// 3 entregue no aparelho, 4 lida, 5 áudio ouvido. Só faz sentido nas nossas mensagens.
+addCol('messages', 'status', 'INTEGER');
+// Resumo da última mensagem da conversa (para a lista de conversas):
+// tipo, detalhes (duração do áudio, se é áudio gravado/encaminhado), se é nossa,
+// tiques e se foi apagada. Sempre recalculado a partir da mensagem mais recente visível.
+addCol('chats', 'last_type', 'TEXT');
+addCol('chats', 'last_meta', 'TEXT');
+addCol('chats', 'last_from_me', 'INTEGER');
+addCol('chats', 'last_status', 'INTEGER');
+addCol('chats', 'last_deleted', 'INTEGER');
+addCol('chats', 'last_id', 'TEXT');
+db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_from_me_ts ON messages(from_me, ts)`);
 
 const stmtUpsertChat = db.prepare(`
   INSERT INTO chats (jid, name, phone, last_message, last_ts, unread)
@@ -76,29 +89,121 @@ const stmtUpsertChat = db.prepare(`
   ON CONFLICT(jid) DO UPDATE SET
     name = COALESCE(excluded.name, chats.name),
     phone = COALESCE(excluded.phone, chats.phone),
-    last_message = excluded.last_message,
-    last_ts = excluded.last_ts,
+    last_message = CASE WHEN excluded.last_ts >= COALESCE(chats.last_ts, 0) THEN excluded.last_message ELSE chats.last_message END,
+    last_ts = MAX(COALESCE(chats.last_ts, 0), excluded.last_ts),
     unread = chats.unread + excluded.unread
 `);
 
 const stmtInsertMsg = db.prepare(`
-  INSERT OR IGNORE INTO messages (id, jid, phone, from_me, body, type, media_name, media_url, saved_path, ts, author, raw, reply_id, reply_body)
-  VALUES (@id, @jid, @phone, @from_me, @body, @type, @media_name, @media_url, @saved_path, @ts, @author, @raw, @reply_id, @reply_body)
+  INSERT OR IGNORE INTO messages (id, jid, phone, from_me, body, type, media_name, media_url, saved_path, ts, author, raw, reply_id, reply_body, status)
+  VALUES (@id, @jid, @phone, @from_me, @body, @type, @media_name, @media_url, @saved_path, @ts, @author, @raw, @reply_id, @reply_body, @status)
 `);
+
+// ---- Resumo da última mensagem (lista de conversas) ----
+// O servidor avisa o painel (evento 'chat-preview') sempre que o resumo muda.
+let _previewHook = null;
+function aoMudarPreview(fn) { _previewHook = fn; }
+
+// Detalhes da mensagem que a lista usa: duração do áudio/vídeo, áudio gravado (ptt), encaminhada.
+function metaDaMensagem(m) {
+  const meta = {};
+  try {
+    const p = JSON.parse(m.raw || 'null');
+    const msg = (p && p.message) || {};
+    const conteudo = msg.audioMessage || msg.videoMessage || msg.ptvMessage || msg.imageMessage || msg.documentMessage || msg.stickerMessage
+      || msg.extendedTextMessage || null;
+    if (conteudo) {
+      if (conteudo.seconds != null) meta.seg = Number(conteudo.seconds) || 0;
+      if (msg.audioMessage && conteudo.ptt) meta.ptt = 1;
+      if (msg.ptvMessage) meta.ptv = 1;
+      const ctx = conteudo.contextInfo;
+      if (ctx && (ctx.isForwarded || Number(ctx.forwardingScore) > 0)) meta.fwd = 1;
+    }
+  } catch (e) {}
+  if (m.type === 'document' && m.media_name) meta.nome = m.media_name;
+  if (m.edited) meta.editada = 1;
+  return meta;
+}
+// Texto curto da mensagem (sem o tipo: a lista mostra o ícone do tipo à parte)
+function textoResumo(m) {
+  if (m.type === 'indecifravel') return '⚠️ Mensagem não lida pelo sistema — confira no celular';
+  return m.body || '';
+}
+const stmtUltimaVisivel = db.prepare(`SELECT id, from_me, body, type, media_name, ts, raw, status, deleted, edited
+  FROM messages WHERE jid = ? AND COALESCE(hidden, 0) = 0 ORDER BY ts DESC, rowid DESC LIMIT 1`);
+const stmtGravaPreview = db.prepare(`UPDATE chats SET last_message = @last_message, last_ts = @last_ts, last_type = @last_type,
+  last_meta = @last_meta, last_from_me = @last_from_me, last_status = @last_status, last_deleted = @last_deleted, last_id = @last_id WHERE jid = @jid`);
+// Recalcula o resumo a partir da mensagem visível mais recente (recebida OU enviada).
+// Resolve: mensagem editada mostrando o texto antigo, apagada aparecendo, e a lista
+// mostrando só a última enviada quando uma recebida chegou depois (ou fora de ordem).
+function recalcularUltima(jid, emitir = true) {
+  if (!jid) return null;
+  const m = stmtUltimaVisivel.get(jid);
+  if (!m) return null;
+  const p = {
+    jid,
+    last_message: m.deleted ? '' : textoResumo(m),
+    last_ts: m.ts,
+    last_type: m.type || 'text',
+    last_meta: JSON.stringify(metaDaMensagem(m)),
+    last_from_me: m.from_me ? 1 : 0,
+    last_status: m.status == null ? null : Number(m.status),
+    last_deleted: m.deleted ? 1 : 0,
+    last_id: m.id,
+  };
+  const atual = db.prepare(`SELECT last_message, last_ts, last_type, last_meta, last_from_me, last_status, last_deleted, last_id FROM chats WHERE jid = ?`).get(jid);
+  if (!atual) return null;
+  const mudou = ['last_message', 'last_ts', 'last_type', 'last_meta', 'last_from_me', 'last_status', 'last_deleted', 'last_id']
+    .some(k => String(atual[k] == null ? '' : atual[k]) !== String(p[k] == null ? '' : p[k]));
+  if (!mudou) return p;
+  stmtGravaPreview.run(p);
+  if (emitir && _previewHook) { try { _previewHook(p); } catch (e) {} }
+  return p;
+}
+// Recalcula todas as conversas (na partida do servidor: corrige resumos antigos).
+function recalcularTodasUltimas() {
+  const jids = db.prepare(`SELECT jid FROM chats`).all().map(r => r.jid);
+  let n = 0;
+  db.transaction(() => { for (const j of jids) { if (recalcularUltima(j, false)) n++; } })();
+  return n;
+}
+
+// ---- Tiques de entrega ----
+// Atualizações de status que chegam antes da mensagem estar gravada (corrida no envio).
+const _statusPendente = new Map();
+function atualizarStatus(id, status) {
+  const st = Number(status);
+  if (!id || !Number.isFinite(st)) return null;
+  const r = db.prepare(`UPDATE messages SET status = CASE WHEN COALESCE(status, 0) > ? THEN status ELSE ? END WHERE id = ?`).run(st, st, id);
+  if (!r.changes) {
+    _statusPendente.set(id, Math.max(st, _statusPendente.get(id) || 0));
+    if (_statusPendente.size > 3000) _statusPendente.delete(_statusPendente.keys().next().value);
+    return null;
+  }
+  const row = db.prepare(`SELECT jid, status FROM messages WHERE id = ?`).get(id);
+  if (row) recalcularUltima(row.jid);
+  return row ? { id, jid: row.jid, status: row.status } : null;
+}
 
 // Grava a mensagem. Retorna 'nova', 'substituida' (trocou o aviso de mensagem ilegível
 // pela mensagem de verdade) ou 'repetida' (já existia: não mexe na conversa de novo,
 // senão o contador de não lidas subia duas vezes para a mesma mensagem).
 function registrarMensagem(msg) {
-  const existente = msg.id ? db.prepare(`SELECT type FROM messages WHERE id = ?`).get(msg.id) : null;
+  const existente = msg.id ? db.prepare(`SELECT type, author, status FROM messages WHERE id = ?`).get(msg.id) : null;
   if (existente) {
+    // Nossa mensagem chega duas vezes: pelo eco do WhatsApp (autor "sistema") e pela rota de envio
+    // (autor = operador). Fica sempre o nome do operador (usado em "Minhas conversas").
+    if (msg.fromMe && msg.author && msg.author !== 'sistema' && (!existente.author || existente.author === 'sistema')) {
+      db.prepare(`UPDATE messages SET author = ? WHERE id = ?`).run(msg.author, msg.id);
+    }
+    if (msg.status != null && Number(msg.status) > Number(existente.status || 0)) {
+      db.prepare(`UPDATE messages SET status = ? WHERE id = ?`).run(Number(msg.status), msg.id);
+      recalcularUltima(msg.jid);
+    }
     if (existente.type !== 'indecifravel' || msg.type === 'indecifravel') return 'repetida';
     db.prepare(`UPDATE messages SET body = ?, type = ?, media_name = ?, media_url = ?, saved_path = ?, raw = ?, reply_id = ?, reply_body = ?, phone = COALESCE(?, phone) WHERE id = ?`)
       .run(msg.body || '', msg.type || 'text', msg.mediaName || null, msg.mediaUrl || null, msg.savedPath || null, msg.raw || null, msg.replyId || null, msg.replyBody || null, msg.phone || null, msg.id);
-    const chat = db.prepare(`SELECT last_ts FROM chats WHERE jid = ?`).get(msg.jid);
-    if (chat && Number(chat.last_ts) === Number(msg.ts)) {
-      db.prepare(`UPDATE chats SET last_message = ? WHERE jid = ?`).run(resumoMsg(msg), msg.jid);
-    }
+    recalcularUltima(msg.jid);
     return 'substituida';
   }
   stmtInsertMsg.run({
@@ -116,6 +221,12 @@ function registrarMensagem(msg) {
     raw: msg.raw || null,
     reply_id: msg.replyId || null,
     reply_body: msg.replyBody || null,
+    status: (() => {
+      const pend = msg.id ? _statusPendente.get(msg.id) : undefined;
+      if (pend !== undefined) _statusPendente.delete(msg.id);
+      const st = Math.max(Number(msg.status) || 0, pend || 0);
+      return (msg.fromMe && st) ? st : null;
+    })(),
   });
   stmtUpsertChat.run({
     jid: msg.jid,
@@ -125,6 +236,7 @@ function registrarMensagem(msg) {
     last_ts: msg.ts,
     unread: msg.fromMe ? 0 : 1,
   });
+  recalcularUltima(msg.jid);
   return 'nova';
 }
 function resumoMsg(msg) {
@@ -156,14 +268,32 @@ function listarMensagens(jid, limite = 500) {
 }
 
 // ---- Mensagem apagada / editada ----
+function _jidDaMensagem(id) {
+  const r = db.prepare(`SELECT jid FROM messages WHERE id = ?`).get(id);
+  return r ? r.jid : null;
+}
 function marcarApagada(id) {
-  return db.prepare(`UPDATE messages SET deleted = 1 WHERE id = ?`).run(id).changes;
+  const n = db.prepare(`UPDATE messages SET deleted = 1 WHERE id = ?`).run(id).changes;
+  if (n) recalcularUltima(_jidDaMensagem(id));
+  return n;
 }
 function editarCorpo(id, body, ts) {
-  return db.prepare(`UPDATE messages SET body = ?, edited = ? WHERE id = ?`).run(body, ts, id).changes;
+  const n = db.prepare(`UPDATE messages SET body = ?, edited = ? WHERE id = ?`).run(body, ts, id).changes;
+  if (n) recalcularUltima(_jidDaMensagem(id));
+  return n;
 }
 function ocultarMensagem(id) {
-  return db.prepare(`UPDATE messages SET hidden = 1 WHERE id = ?`).run(id).changes;
+  const n = db.prepare(`UPDATE messages SET hidden = 1 WHERE id = ?`).run(id).changes;
+  if (n) recalcularUltima(_jidDaMensagem(id));
+  return n;
+}
+
+// "Minhas conversas": conversas em que este operador enviou mensagem nos últimos N dias.
+function conversasDoOperador(atendente, dias = 7) {
+  if (!atendente) return [];
+  const desde = Math.floor(Date.now() / 1000) - Math.max(1, Number(dias) || 7) * 86400;
+  return db.prepare(`SELECT jid, MAX(ts) AS ultimo, COUNT(*) AS qtd FROM messages
+    WHERE from_me = 1 AND ts >= ? AND LOWER(TRIM(author)) = LOWER(TRIM(?)) GROUP BY jid ORDER BY ultimo DESC`).all(desde, atendente);
 }
 
 function getMensagem(id) {
@@ -251,4 +381,4 @@ function salvarExtracaoDoc(itemId, chave, dados) {
     .run(itemId, chave, JSON.stringify(dados), Date.now());
 }
 
-module.exports = { atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };
+module.exports = { aoMudarPreview, recalcularUltima, recalcularTodasUltimas, atualizarStatus, conversasDoOperador, atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };

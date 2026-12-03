@@ -158,6 +158,12 @@ app.post('/unread', requireAuth, (req, res) => {
 
 app.get('/chats', requireAuth, (req, res) => res.json({ chats: db.listarChats() }));
 
+// "Minhas conversas": conversas em que o operador logado enviou mensagem nos últimos dias
+app.get('/minhas-conversas', requireAuth, (req, res) => {
+  const dias = Math.min(60, Math.max(1, Number(req.query.dias) || 7));
+  res.json({ atendente: req.atendente, dias, conversas: db.conversasDoOperador(req.atendente, dias) });
+});
+
 app.get('/search', requireAuth, (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json({ resultados: [] });
@@ -385,6 +391,25 @@ app.post('/docs-portal/varredura', requireAuth, (req, res) => {
 });
 
 app.get('/docs-portal/varredura', requireAuth, (req, res) => res.json(docsPortal.estadoVarredura()));
+
+// ---- Resumo da última mensagem de cada conversa ----
+// Corrige os resumos antigos na partida e avisa o painel a cada mudança
+// (agrupando rajadas: na importação de histórico chegam muitas mensagens de uma vez).
+try { const n = db.recalcularTodasUltimas(); console.log(`[db] resumo da última mensagem recalculado em ${n} conversa(s)`); }
+catch (e) { console.error('[db] recalcular resumos:', e.message); }
+const _previewsPendentes = new Map();
+let _previewTimer = null;
+db.aoMudarPreview((p) => {
+  _previewsPendentes.set(p.jid, p);
+  if (_previewTimer) return;
+  _previewTimer = setTimeout(() => {
+    _previewTimer = null;
+    const lote = [..._previewsPendentes.values()];
+    _previewsPendentes.clear();
+    if (lote.length > 200) { io.emit('refresh'); return; }
+    for (const x of lote) io.emit('chat-preview', x);
+  }, 250);
+});
 
 // ---- WhatsApp: liga os eventos ao banco e ao tempo real ----
 wa.initWA({
