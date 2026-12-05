@@ -976,6 +976,22 @@ async function enviarParaGrupo(nomeOuJid, texto) {
   return sendText(jid, texto);
 }
 
+// Acha o jid de WhatsApp de um telefone brasileiro. Celulares antigos às vezes estão
+// cadastrados com 8 dígitos (sem o 9 extra): testa com e sem o 9.
+async function resolverNumero(fone) {
+  if (!sock || !estado.conectado) throw new Error('WhatsApp não está conectado.');
+  let d = String(fone || '').replace(/\D/g, '');
+  if (d.length <= 11) d = '55' + d;
+  const ddd = d.slice(2, 4), resto = d.slice(4);
+  const cands = [d];
+  if (resto.length === 8) cands.push('55' + ddd + '9' + resto);
+  else if (resto.length === 9 && resto[0] === '9') cands.push('55' + ddd + resto.slice(1));
+  for (const c of cands) {
+    try { const r = await sock.onWhatsApp(c); const x = (r || []).find(i => i && i.exists); if (x && x.jid) return x.jid; } catch (e) {}
+  }
+  return cands[cands.length > 1 && resto.length === 8 ? 1 : 0] + '@s.whatsapp.net';
+}
+
 function getEstado() { return { conectado: estado.conectado, qr: estado.qr, numero: estado.numero, sincronizando: estado.sincronizando, syncProgress: estado.syncProgress }; }
 
 function initWA(h) {
@@ -985,4 +1001,4 @@ function initWA(h) {
   conectar().catch((e) => console.error('[wa] erro ao conectar:', e.message));
 }
 
-module.exports = { registrarEvento, getDiagnostico, recuperarMensagens, assinarPresenca, apagarParaTodos, apagarParaMim, editarTexto, initWA, sendText, sendMedia, forward, avatarUrl, getEstado, getSaude, logout, listarGrupos, enviarParaGrupo };
+module.exports = { registrarEvento, getDiagnostico, recuperarMensagens, assinarPresenca, apagarParaTodos, apagarParaMim, editarTexto, initWA, sendText, sendMedia, forward, avatarUrl, getEstado, getSaude, logout, listarGrupos, enviarParaGrupo, resolverNumero };

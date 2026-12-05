@@ -3,3 +3,11 @@
 {$DOMAIN} {
 	reverse_proxy gateway:3000
 }
+
+# Agenda da psicóloga e do instrutor de tiro (agenda.prbelico.com.br/psicologa e /instrutor).
+# O endereço {$AGENDA_DOMAIN} precisa de um registro DNS (A) apontando para o IP desta VPS.
+# Tudo o que chega aqui vai para /agenda/... no gateway.
+{$AGENDA_DOMAIN} {
+	rewrite * /agenda{uri}
+	reverse_proxy gateway:3000
+}

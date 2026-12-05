@@ -1,0 +1,520 @@
+// ============================================================
+// AGENDA DE AVALIAÇÕES — Psicóloga e Instrutor de Tiro
+//  - Páginas externas (agenda.prbelico.com.br/psicologa e /instrutor) com login e senha próprios
+//    (sem conta Microsoft). A psicóloga/instrutor abre e lista vagas, remove vagas,
+//    desmarca clientes e envia a lista de agendados por WhatsApp.
+//  - O CAC Gestão (login Microsoft) agenda os clientes nas vagas, desmarca e vê o histórico.
+//  - Tudo fica no SQLite do gateway e cada operação vai para o histórico (agenda_historico).
+// ============================================================
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+// ---- Configuração (fácil de trocar) ----
+const CFG = {
+  grupo: 'P&R - Informativos',                       // grupo que recebe os avisos
+  telefones: { psicologa: '5554 9649-0019', instrutor: '5554 9328-8334' }, // "Enviar vagas por WhatsApp"
+  maxVagas: { psicologa: 2, instrutor: 30 },          // vagas por horário
+  nome: { psicologa: 'Psicóloga', instrutor: 'Instrutor de Tiro' },
+  artigo: { psicologa: 'A psicóloga', instrutor: 'O instrutor de tiro' },
+  emoji: { psicologa: '🧠', instrutor: '🎯' },
+  finalidades: ['Aquisição', 'Concessão de CR', 'Renovação de CRAF', 'Transferência'],
+  armas: ['Carabina/Fuzil/Rifle', 'Espingarda', 'Pistola', 'Revólver'],
+  tokenHoras: 12,
+  tentativas: 8, janelaTentativasMin: 15,
+};
+const PAPEIS = ['psicologa', 'instrutor'];
+const TZ = 'America/Sao_Paulo';
+const DIAS_SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+
+class ErroAgenda extends Error { constructor(msg, status) { super(msg); this.status = status || 400; } }
+
+// ---- Datas (sempre no horário de Brasília) ----
+function hojeISO(agoraMs) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(agoraMs));
+}
+function horaAgora(agoraMs) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(agoraMs));
+}
+function fmtData(iso, comAno) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!y) return String(iso || '');
+  const sem = DIAS_SEM[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}${comAno ? '/' + y : ''} (${sem})`;
+}
+function fmtDataSimples(iso) {
+  const [y, m, d] = String(iso || '').slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : String(iso || '');
+}
+function fmtCpf(cpf) {
+  const d = String(cpf || '').replace(/\D/g, '');
+  return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : String(cpf || '');
+}
+const dataValida = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z'));
+const horaValida = (s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+
+// ---- Senha (scrypt) ----
+function hashSenha(senha, salt) {
+  salt = salt || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(senha), salt, 64).toString('hex');
+  return { hash, salt };
+}
+function senhaConfere(senha, hash, salt) {
+  if (!hash || !salt) return false;
+  const a = Buffer.from(hashSenha(senha, salt).hash, 'hex');
+  const b = Buffer.from(String(hash), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function criarAgenda(deps) {
+  const db = deps.db;                    // conexão better-sqlite3
+  const wa = deps.wa;                    // { enviarParaGrupo, sendText, resolverNumero }
+  const aoEnviarWhats = deps.aoEnviarWhats || (() => {});  // grava a mensagem enviada na central
+  const aoMudar = deps.aoMudar || (() => {});              // avisa o Gestão (socket)
+  const agora = deps.agora || (() => Date.now());
+  const dataDir = deps.dataDir || path.join(__dirname, 'data');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agenda_usuarios (
+      usuario TEXT PRIMARY KEY, papel TEXT, nome TEXT, senha_hash TEXT, salt TEXT,
+      ativo INTEGER DEFAULT 1, criado_em INTEGER, alterado_em INTEGER, alterado_por TEXT
+    );
+    CREATE TABLE IF NOT EXISTS agenda_vagas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, papel TEXT, data TEXT, hora TEXT,
+      capacidade INTEGER DEFAULT 0, fechadas INTEGER DEFAULT 0,
+      criado_por TEXT, criado_em INTEGER, removida INTEGER DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_agenda_vagas ON agenda_vagas(papel, data);
+    CREATE TABLE IF NOT EXISTS agenda_agendamentos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, vaga_id INTEGER, cliente_id TEXT, nome TEXT, cpf TEXT, cr TEXT,
+      finalidade TEXT, armas TEXT, psi_validade TEXT, agendado_por TEXT, agendado_em INTEGER,
+      status TEXT DEFAULT 'ativo', motivo TEXT, alterado_por TEXT, alterado_em INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_agenda_ag_vaga ON agenda_agendamentos(vaga_id);
+    CREATE INDEX IF NOT EXISTS idx_agenda_ag_cliente ON agenda_agendamentos(cliente_id);
+    CREATE TABLE IF NOT EXISTS agenda_historico (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, papel TEXT, quem TEXT, origem TEXT, acao TEXT, detalhes TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_agenda_hist_ts ON agenda_historico(ts);
+  `);
+
+  // ---- Segredo das sessões ----
+  let segredo = process.env.AGENDA_SECRET || '';
+  if (!segredo) {
+    const arq = path.join(dataDir, 'agenda-secret');
+    try { segredo = fs.readFileSync(arq, 'utf8').trim(); } catch (e) {}
+    if (!segredo) {
+      segredo = crypto.randomBytes(32).toString('hex');
+      try { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(arq, segredo); } catch (e) {}
+    }
+  }
+  const b64 = (s) => Buffer.from(s).toString('base64url');
+  const assinar = (s) => crypto.createHmac('sha256', segredo).update(s).digest('base64url');
+
+  // ---- Histórico ----
+  function registrar(papel, quem, origem, acao, detalhes) {
+    db.prepare(`INSERT INTO agenda_historico (ts, papel, quem, origem, acao, detalhes) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(agora(), papel || null, quem || null, origem || null, acao, detalhes ? JSON.stringify(detalhes) : null);
+  }
+  function historico(papel, limite) {
+    const lim = Math.min(2000, Math.max(1, Number(limite) || 500));
+    const rows = papel
+      ? db.prepare(`SELECT * FROM agenda_historico WHERE papel = ? ORDER BY ts DESC, id DESC LIMIT ?`).all(papel, lim)
+      : db.prepare(`SELECT * FROM agenda_historico ORDER BY ts DESC, id DESC LIMIT ?`).all(lim);
+    return rows.map(r => ({ ...r, detalhes: r.detalhes ? JSON.parse(r.detalhes) : null }));
+  }
+
+  // ---- Usuários (criados no Gestão por um admin) ----
+  function listarUsuarios() {
+    return db.prepare(`SELECT usuario, papel, nome, ativo, criado_em, alterado_em, alterado_por FROM agenda_usuarios ORDER BY papel, usuario`).all();
+  }
+  function salvarUsuario(dados, quem) {
+    const usuario = String(dados.usuario || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,30}$/.test(usuario)) throw new ErroAgenda('Login inválido: use de 3 a 30 letras minúsculas, números, ponto, traço ou sublinhado (sem espaço).');
+    const existente = db.prepare(`SELECT * FROM agenda_usuarios WHERE usuario = ?`).get(usuario);
+    const papel = dados.papel || (existente && existente.papel);
+    if (!PAPEIS.includes(papel)) throw new ErroAgenda('Escolha se o acesso é da Psicóloga ou do Instrutor de Tiro.');
+    const nome = String(dados.nome != null ? dados.nome : (existente && existente.nome) || '').trim().slice(0, 80);
+    const ativo = dados.ativo === undefined ? (existente ? existente.ativo : 1) : (dados.ativo ? 1 : 0);
+    const senha = dados.senha != null ? String(dados.senha) : '';
+    if (!existente && !senha) throw new ErroAgenda('Informe a senha do novo acesso.');
+    if (senha && senha.length < 6) throw new ErroAgenda('A senha precisa ter pelo menos 6 caracteres.');
+    const t = agora();
+    const mudancas = [];
+    if (!existente) {
+      const { hash, salt } = hashSenha(senha);
+      db.prepare(`INSERT INTO agenda_usuarios (usuario, papel, nome, senha_hash, salt, ativo, criado_em, alterado_em, alterado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(usuario, papel, nome, hash, salt, ativo, t, t, quem || null);
+      registrar(papel, quem, 'gestao', 'Acesso criado', { usuario, nome });
+    } else {
+      let hash = existente.senha_hash, salt = existente.salt;
+      if (senha) { ({ hash, salt } = hashSenha(senha)); mudancas.push('senha trocada'); }
+      if (papel !== existente.papel) mudancas.push(`papel: ${existente.papel} → ${papel}`);
+      if (nome !== (existente.nome || '')) mudancas.push(`nome: ${existente.nome || '—'} → ${nome || '—'}`);
+      if (ativo !== existente.ativo) mudancas.push(ativo ? 'reativado' : 'desativado');
+      // alterado_em muda -> sessões abertas deixam de valer (troca de senha / desativação)
+      const invalida = !!senha || ativo !== existente.ativo || papel !== existente.papel;
+      db.prepare(`UPDATE agenda_usuarios SET papel = ?, nome = ?, senha_hash = ?, salt = ?, ativo = ?, alterado_em = ?, alterado_por = ? WHERE usuario = ?`)
+        .run(papel, nome, hash, salt, ativo, invalida ? t : existente.alterado_em, quem || null, usuario);
+      registrar(papel, quem, 'gestao', 'Acesso alterado', { usuario, mudancas });
+    }
+    return listarUsuarios().find(u => u.usuario === usuario);
+  }
+
+  // ---- Login e sessão ----
+  const tentativas = new Map(); // chave -> { n, ate }
+  function bloqueado(chave) {
+    const t = tentativas.get(chave);
+    if (!t) return false;
+    if (t.ate < agora()) { tentativas.delete(chave); return false; }
+    return t.n >= CFG.tentativas;
+  }
+  function falhou(chave) {
+    const t = tentativas.get(chave);
+    if (!t || t.ate < agora()) tentativas.set(chave, { n: 1, ate: agora() + CFG.janelaTentativasMin * 60000 });
+    else t.n++;
+  }
+  function login(usuario, senha, ip, papelDaPagina) {
+    usuario = String(usuario || '').trim().toLowerCase();
+    const kIp = 'ip:' + (ip || '?'), kUs = 'us:' + usuario;
+    if (bloqueado(kIp) || bloqueado(kUs)) {
+      registrar(papelDaPagina || null, usuario || '?', 'agenda', 'Login bloqueado (muitas tentativas)', { ip });
+      throw new ErroAgenda(`Muitas tentativas. Aguarde ${CFG.janelaTentativasMin} minutos e tente de novo.`, 429);
+    }
+    const u = usuario ? db.prepare(`SELECT * FROM agenda_usuarios WHERE usuario = ?`).get(usuario) : null;
+    if (!u || !u.ativo || !senhaConfere(senha, u.senha_hash, u.salt)) {
+      falhou(kIp); falhou(kUs);
+      registrar(u ? u.papel : (papelDaPagina || null), usuario || '?', 'agenda', 'Login recusado', { ip, motivo: !u ? 'usuário não existe' : (!u.ativo ? 'acesso desativado' : 'senha errada') });
+      throw new ErroAgenda('Login ou senha incorretos.', 401);
+    }
+    if (papelDaPagina && PAPEIS.includes(papelDaPagina) && papelDaPagina !== u.papel) {
+      registrar(u.papel, usuario, 'agenda', 'Login recusado', { ip, motivo: 'link do outro profissional' });
+      throw new ErroAgenda(`Este login é da agenda do ${u.papel === 'psicologa' ? 'Psicóloga' : 'Instrutor de Tiro'}. Use o link certo.`, 403);
+    }
+    tentativas.delete(kUs);
+    const payload = b64(JSON.stringify({ u: u.usuario, p: u.papel, v: u.alterado_em, exp: agora() + CFG.tokenHoras * 3600000 }));
+    registrar(u.papel, u.usuario, 'agenda', 'Login', { ip });
+    return { token: payload + '.' + assinar(payload), papel: u.papel, nome: u.nome || u.usuario, usuario: u.usuario };
+  }
+  function verificarToken(token) {
+    const [payload, sig] = String(token || '').split('.');
+    if (!payload || !sig) throw new ErroAgenda('Sessão inválida. Entre de novo.', 401);
+    const esperado = assinar(payload);
+    if (sig.length !== esperado.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(esperado))) throw new ErroAgenda('Sessão inválida. Entre de novo.', 401);
+    let d; try { d = JSON.parse(Buffer.from(payload, 'base64url').toString()); } catch (e) { throw new ErroAgenda('Sessão inválida. Entre de novo.', 401); }
+    if (!d.exp || d.exp < agora()) throw new ErroAgenda('Sua sessão expirou. Entre de novo.', 401);
+    const u = db.prepare(`SELECT * FROM agenda_usuarios WHERE usuario = ?`).get(d.u);
+    if (!u || !u.ativo || u.papel !== d.p || Number(u.alterado_em) !== Number(d.v)) throw new ErroAgenda('Sua sessão expirou. Entre de novo.', 401);
+    return { usuario: u.usuario, papel: u.papel, nome: u.nome || u.usuario };
+  }
+
+  // ---- Vagas ----
+  const ativosDaVaga = (vagaId) => db.prepare(`SELECT COUNT(*) AS n FROM agenda_agendamentos WHERE vaga_id = ? AND status = 'ativo'`).get(vagaId).n;
+  function montarVaga(v, comAgendados) {
+    const ocupadas = ativosDaVaga(v.id);
+    const out = { id: v.id, papel: v.papel, data: v.data, hora: v.hora, capacidade: v.capacidade, fechadas: v.fechadas || 0, ocupadas, livres: Math.max(0, v.capacidade - (v.fechadas || 0) - ocupadas) };
+    if (comAgendados) {
+      out.agendados = db.prepare(`SELECT * FROM agenda_agendamentos WHERE vaga_id = ? AND status = 'ativo' ORDER BY agendado_em`).all(v.id).map(a => montarAgendamento(a, v));
+    }
+    return out;
+  }
+  // Situação da avaliação psicológica (mostrada ao instrutor), calculada na hora
+  function situacaoPsi(a) {
+    const hoje = hojeISO(agora());
+    if (a.cliente_id) {
+      const ps = db.prepare(`SELECT v.data, v.hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+        WHERE a.cliente_id = ? AND a.status = 'ativo' AND v.papel = 'psicologa' AND v.removida = 0 AND v.data >= ? ORDER BY v.data, v.hora LIMIT 1`).get(String(a.cliente_id), hoje);
+      if (ps) return `Avaliação Psicológica agendada para ${fmtDataSimples(ps.data)} ${ps.hora}`;
+    }
+    const val = String(a.psi_validade || '').slice(0, 10);
+    if (dataValida(val) && val >= hoje) return `Avaliação Psicológica ${fmtDataSimples(val)}`;
+    return 'Sem avaliação psicológica válida';
+  }
+  function montarAgendamento(a, v) {
+    const out = {
+      id: a.id, vagaId: a.vaga_id, clienteId: a.cliente_id, nome: a.nome, cpf: a.cpf, cr: a.cr,
+      finalidade: a.finalidade, armas: a.armas ? JSON.parse(a.armas) : [],
+      agendadoPor: a.agendado_por, agendadoEm: a.agendado_em, status: a.status, motivo: a.motivo,
+      alteradoPor: a.alterado_por, alteradoEm: a.alterado_em,
+    };
+    if (v) { out.papel = v.papel; out.data = v.data; out.hora = v.hora; }
+    if ((v && v.papel) === 'instrutor') out.situacaoPsi = situacaoPsi(a);
+    return out;
+  }
+  function getVaga(id) { return db.prepare(`SELECT * FROM agenda_vagas WHERE id = ?`).get(Number(id)); }
+
+  // Lista de vagas (de hoje em diante). soLivres: só as que ainda têm lugar (e, se for hoje, horário que não passou).
+  function listarVagas(papel, opts) {
+    opts = opts || {};
+    if (!PAPEIS.includes(papel)) throw new ErroAgenda('Agenda inválida.');
+    const hoje = hojeISO(agora());
+    const rows = db.prepare(`SELECT * FROM agenda_vagas WHERE papel = ? AND removida = 0 AND data >= ? ORDER BY data, hora`).all(papel, hoje);
+    let lista = rows.map(v => montarVaga(v, !!opts.comAgendados));
+    if (opts.soLivres) {
+      const hora = horaAgora(agora());
+      lista = lista.filter(v => v.livres > 0 && !(v.data === hoje && v.hora <= hora));
+    } else {
+      lista = lista.filter(v => v.capacidade - v.fechadas > 0 || v.ocupadas > 0);
+    }
+    return lista;
+  }
+
+  async function avisarGrupo(papel, quem, texto) {
+    try {
+      const enviado = await wa.enviarParaGrupo(CFG.grupo, texto);
+      try { aoEnviarWhats(enviado); } catch (e) {}
+      return { ok: true };
+    } catch (e) {
+      registrar(papel, quem, 'sistema', 'Falha ao enviar WhatsApp ao grupo', { erro: e.message, texto });
+      return { ok: false, erro: e.message };
+    }
+  }
+
+  async function abrirVagas(papel, dias, quem) {
+    if (!PAPEIS.includes(papel)) throw new ErroAgenda('Agenda inválida.');
+    const max = CFG.maxVagas[papel];
+    const hoje = hojeISO(agora());
+    if (!Array.isArray(dias) || !dias.length) throw new ErroAgenda('Escolha ao menos um dia.');
+    // Valida tudo antes de gravar
+    const itens = [];
+    for (const d of dias) {
+      if (!dataValida(d && d.data)) throw new ErroAgenda('Data inválida.');
+      if (d.data < hoje) throw new ErroAgenda(`O dia ${fmtDataSimples(d.data)} já passou.`);
+      const hs = Array.isArray(d.horarios) ? d.horarios : [];
+      if (!hs.length) throw new ErroAgenda(`Informe ao menos um horário para ${fmtDataSimples(d.data)}.`);
+      const vistos = new Set();
+      for (const h of hs) {
+        if (!horaValida(h && h.hora)) throw new ErroAgenda(`Horário inválido em ${fmtDataSimples(d.data)}.`);
+        const n = parseInt(h.vagas, 10);
+        if (!(n >= 1 && n <= max)) throw new ErroAgenda(`Cada horário pode ter de 1 a ${max} vaga(s).`);
+        if (vistos.has(h.hora)) throw new ErroAgenda(`O horário ${h.hora} foi repetido em ${fmtDataSimples(d.data)}.`);
+        vistos.add(h.hora);
+        itens.push({ data: d.data, hora: h.hora, vagas: n });
+      }
+    }
+    const abertas = [];
+    const gravar = db.transaction(() => {
+      for (const it of itens) {
+        const ex = db.prepare(`SELECT * FROM agenda_vagas WHERE papel = ? AND data = ? AND hora = ? AND removida = 0`).get(papel, it.data, it.hora);
+        if (ex) {
+          // Soma no horário que já existe, sem passar do máximo de lugares em uso (livres + agendados)
+          const emUso = ex.capacidade - (ex.fechadas || 0);
+          const add = Math.max(0, Math.min(it.vagas, max - emUso));
+          if (add > 0) {
+            db.prepare(`UPDATE agenda_vagas SET capacidade = capacidade + ? WHERE id = ?`).run(add, ex.id);
+            abertas.push({ data: it.data, hora: it.hora, vagas: add, id: ex.id });
+          }
+        } else {
+          const r = db.prepare(`INSERT INTO agenda_vagas (papel, data, hora, capacidade, fechadas, criado_por, criado_em, removida) VALUES (?, ?, ?, ?, 0, ?, ?, 0)`)
+            .run(papel, it.data, it.hora, it.vagas, quem || null, agora());
+          abertas.push({ data: it.data, hora: it.hora, vagas: it.vagas, id: Number(r.lastInsertRowid) });
+        }
+      }
+    });
+    gravar();
+    if (!abertas.length) throw new ErroAgenda(`Esses horários já estão com o máximo de ${max} vaga(s).`);
+    abertas.sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora));
+    registrar(papel, quem, 'agenda', 'Vagas abertas', { vagas: abertas.map(({ data, hora, vagas }) => ({ data, hora, vagas })) });
+    const porDia = {};
+    abertas.forEach(a => (porDia[a.data] = porDia[a.data] || []).push(a));
+    const linhas = [`${CFG.emoji[papel]} *${CFG.nome[papel].toUpperCase()} — VAGAS ABERTAS*`, ''];
+    Object.keys(porDia).sort().forEach(d => {
+      linhas.push(`📅 *${fmtData(d)}*`);
+      porDia[d].forEach(a => linhas.push(`   ${a.hora} — ${a.vagas} vaga${a.vagas > 1 ? 's' : ''}`));
+    });
+    const total = abertas.reduce((n, a) => n + a.vagas, 0);
+    linhas.push('', `Total: ${total} vaga${total > 1 ? 's' : ''}. Agende pelo Gestão (Agendar Avaliações).`);
+    const whatsapp = await avisarGrupo(papel, quem, linhas.join('\n'));
+    aoMudar({ tipo: 'vagas-abertas', papel });
+    return { abertas, whatsapp };
+  }
+
+  function removerVaga(papel, vagaId, quantidade, quem) {
+    const v = getVaga(vagaId);
+    if (!v || v.papel !== papel || v.removida) throw new ErroAgenda('Vaga não encontrada.', 404);
+    const info = montarVaga(v);
+    if (info.livres < 1) throw new ErroAgenda('Não há vaga livre neste horário. Para tirar um cliente agendado, use "Não será possível atender".');
+    const q = papel === 'psicologa' ? info.livres : parseInt(quantidade, 10);
+    if (!(q >= 1 && q <= info.livres)) throw new ErroAgenda(`Informe de 1 a ${info.livres} vaga(s) para remover.`);
+    const novaCap = v.capacidade - q;
+    const tudo = info.ocupadas === 0 && novaCap - (v.fechadas || 0) <= 0;
+    db.prepare(`UPDATE agenda_vagas SET capacidade = ?, removida = ? WHERE id = ?`).run(novaCap, tudo ? 1 : 0, v.id);
+    registrar(papel, quem, 'agenda', 'Vaga removida', { data: v.data, hora: v.hora, removidas: q, restam: Math.max(0, novaCap - (v.fechadas || 0) - info.ocupadas) });
+    aoMudar({ tipo: 'vaga-removida', papel });
+    return { removidas: q, horarioRemovido: tudo };
+  }
+
+  // A psicóloga/instrutor não poderá atender: o cliente sai e o lugar FECHA.
+  async function desmarcarProfissional(papel, agId, quem) {
+    const a = db.prepare(`SELECT * FROM agenda_agendamentos WHERE id = ?`).get(Number(agId));
+    const v = a && getVaga(a.vaga_id);
+    if (!a || !v || v.papel !== papel) throw new ErroAgenda('Agendamento não encontrado.', 404);
+    if (a.status !== 'ativo') throw new ErroAgenda('Este agendamento já foi desmarcado.');
+    const t = agora();
+    db.transaction(() => {
+      db.prepare(`UPDATE agenda_agendamentos SET status = 'desmarcado', motivo = 'profissional', alterado_por = ?, alterado_em = ? WHERE id = ?`).run(quem || null, t, a.id);
+      db.prepare(`UPDATE agenda_vagas SET fechadas = COALESCE(fechadas, 0) + 1 WHERE id = ?`).run(v.id);
+    })();
+    registrar(papel, quem, 'agenda', 'Não poderá atender (cliente desmarcado)', { agendamentoId: a.id, cliente: a.nome, cpf: a.cpf, clienteId: a.cliente_id, data: v.data, hora: v.hora });
+    const texto = [`⚠️ *${CFG.nome[papel].toUpperCase()} — NÃO PODERÁ ATENDER*`, '',
+      `${CFG.artigo[papel]} não poderá atender *${a.nome || 'cliente'}*${a.cpf ? ` (CPF ${fmtCpf(a.cpf)})` : ''} em ${fmtData(v.data)} às ${v.hora}.`,
+      '', 'O agendamento foi desmarcado. Favor reagendar o cliente.'].join('\n');
+    const whatsapp = await avisarGrupo(papel, quem, texto);
+    aoMudar({ tipo: 'desmarcado-profissional', papel, agendamentoId: a.id, clienteId: a.cliente_id, nome: a.nome, data: v.data, hora: v.hora });
+    return { ok: true, whatsapp };
+  }
+
+  // Texto com as vagas PREENCHIDAS (de hoje em diante) e os dados dos clientes
+  function textoLista(papel) {
+    const vagas = listarVagas(papel, { comAgendados: true }).filter(v => v.agendados.length);
+    const linhas = [`${CFG.emoji[papel]} *AGENDA ${CFG.nome[papel].toUpperCase()} — CLIENTES AGENDADOS*`, ''];
+    if (!vagas.length) { linhas.push('Nenhum cliente agendado a partir de hoje.'); return linhas.join('\n'); }
+    let dia = '';
+    let total = 0;
+    vagas.forEach(v => {
+      if (v.data !== dia) { if (dia) linhas.push(''); linhas.push(`📅 *${fmtData(v.data, true)}*`); dia = v.data; }
+      v.agendados.forEach(a => {
+        total++;
+        linhas.push(`• ${v.hora} — *${a.nome || '—'}* · CPF ${fmtCpf(a.cpf) || '—'}`);
+        if (papel === 'instrutor') {
+          linhas.push(`   CR: ${a.cr || '—'} · Finalidade: ${a.finalidade || '—'}`);
+          linhas.push(`   Armas: ${(a.armas || []).join(', ') || '—'}`);
+          linhas.push(`   ${a.situacaoPsi}`);
+        }
+      });
+    });
+    linhas.push('', `Total: ${total} cliente(s).`);
+    return linhas.join('\n');
+  }
+  async function enviarLista(papel, quem) {
+    const texto = textoLista(papel);
+    const fone = CFG.telefones[papel];
+    let jid;
+    try { jid = wa.resolverNumero ? await wa.resolverNumero(fone) : String(fone).replace(/\D/g, ''); }
+    catch (e) { registrar(papel, quem, 'agenda', 'Falha ao enviar lista por WhatsApp', { erro: e.message }); throw new ErroAgenda('Não foi possível enviar: ' + e.message, 503); }
+    try {
+      const enviado = await wa.sendText(jid, texto);
+      try { aoEnviarWhats(enviado); } catch (e) {}
+    } catch (e) {
+      registrar(papel, quem, 'agenda', 'Falha ao enviar lista por WhatsApp', { erro: e.message });
+      throw new ErroAgenda('Não foi possível enviar o WhatsApp: ' + e.message, 503);
+    }
+    registrar(papel, quem, 'agenda', 'Lista enviada por WhatsApp', { para: fone });
+    return { ok: true, para: fone };
+  }
+
+  // ---- Gestão ----
+  function agendar(dados, quem) {
+    const v = getVaga(dados.vagaId);
+    if (!v || v.removida) throw new ErroAgenda('Vaga não encontrada. Atualize a lista.', 404);
+    const cli = dados.cliente || {};
+    if (!cli.id || !cli.nome) throw new ErroAgenda('Escolha o cliente.');
+    let finalidade = null, armas = [];
+    if (v.papel === 'instrutor') {
+      finalidade = String(dados.finalidade || '');
+      if (!CFG.finalidades.includes(finalidade)) throw new ErroAgenda('Escolha a finalidade do teste de tiro.');
+      armas = [...new Set(Array.isArray(dados.armas) ? dados.armas : [])];
+      if (!armas.length || armas.length > 4 || armas.some(a => !CFG.armas.includes(a))) throw new ErroAgenda('Escolha de 1 a 4 tipos de arma.');
+    }
+    let novo;
+    db.transaction(() => {
+      const hoje = hojeISO(agora());
+      const atual = getVaga(v.id);
+      if (atual.data < hoje || (atual.data === hoje && atual.hora <= horaAgora(agora()))) throw new ErroAgenda('Este horário já passou.');
+      if (montarVaga(atual).livres < 1) throw new ErroAgenda('Esta vaga acabou de ser preenchida. Escolha outro horário.', 409);
+      const dup = db.prepare(`SELECT id FROM agenda_agendamentos WHERE vaga_id = ? AND cliente_id = ? AND status = 'ativo'`).get(v.id, String(cli.id));
+      if (dup) throw new ErroAgenda('Este cliente já está agendado neste horário.', 409);
+      const r = db.prepare(`INSERT INTO agenda_agendamentos (vaga_id, cliente_id, nome, cpf, cr, finalidade, armas, psi_validade, agendado_por, agendado_em, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo')`)
+        .run(v.id, String(cli.id), String(cli.nome).slice(0, 120), String(cli.cpf || '').replace(/\D/g, '') || null, cli.cr ? String(cli.cr).slice(0, 40) : null,
+          finalidade, v.papel === 'instrutor' ? JSON.stringify(armas) : null, dados.psiValidade ? String(dados.psiValidade).slice(0, 10) : null, quem || null, agora());
+      novo = db.prepare(`SELECT * FROM agenda_agendamentos WHERE id = ?`).get(Number(r.lastInsertRowid));
+    })();
+    registrar(v.papel, quem, 'gestao', 'Cliente agendado', { agendamentoId: novo.id, cliente: novo.nome, cpf: novo.cpf, clienteId: novo.cliente_id, data: v.data, hora: v.hora, finalidade, armas });
+    aoMudar({ tipo: 'agendado', papel: v.papel });
+    return montarAgendamento(novo, v);
+  }
+  // A equipe desmarca: o lugar volta a ficar LIVRE na agenda do profissional.
+  function desmarcarEquipe(agId, quem) {
+    const a = db.prepare(`SELECT * FROM agenda_agendamentos WHERE id = ?`).get(Number(agId));
+    const v = a && getVaga(a.vaga_id);
+    if (!a || !v) throw new ErroAgenda('Agendamento não encontrado.', 404);
+    if (a.status !== 'ativo') throw new ErroAgenda('Este agendamento já foi desmarcado.');
+    db.prepare(`UPDATE agenda_agendamentos SET status = 'cancelado', motivo = 'equipe', alterado_por = ?, alterado_em = ? WHERE id = ?`).run(quem || null, agora(), a.id);
+    registrar(v.papel, quem, 'gestao', 'Agendamento desmarcado pela equipe (vaga liberada)', { agendamentoId: a.id, cliente: a.nome, cpf: a.cpf, clienteId: a.cliente_id, data: v.data, hora: v.hora });
+    aoMudar({ tipo: 'desmarcado-equipe', papel: v.papel });
+    return montarAgendamento({ ...a, status: 'cancelado', motivo: 'equipe', alterado_por: quem || null }, v);
+  }
+  function listarAgendamentos(periodo) {
+    const hoje = hojeISO(agora());
+    const sql = periodo === 'anteriores'
+      ? `SELECT a.*, v.papel AS v_papel, v.data AS v_data, v.hora AS v_hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id WHERE v.data < ? ORDER BY v.data DESC, v.hora DESC LIMIT 2000`
+      : `SELECT a.*, v.papel AS v_papel, v.data AS v_data, v.hora AS v_hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id WHERE v.data >= ? ORDER BY v.data, v.hora`;
+    return db.prepare(sql).all(hoje).map(r => montarAgendamento(r, { papel: r.v_papel, data: r.v_data, hora: r.v_hora }));
+  }
+  function agendamentosCliente(clienteId) {
+    const hoje = hojeISO(agora());
+    return db.prepare(`SELECT a.*, v.papel AS v_papel, v.data AS v_data, v.hora AS v_hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+      WHERE a.cliente_id = ? AND a.status = 'ativo' AND v.data >= ? ORDER BY v.data, v.hora`).all(String(clienteId), hoje)
+      .map(r => montarAgendamento(r, { papel: r.v_papel, data: r.v_data, hora: r.v_hora }));
+  }
+
+  // ---- Rotas HTTP ----
+  function montarRotas(app, opts) {
+    const { requireAuth, express, pastaPublica } = opts;
+    const responder = (fn) => async (req, res) => {
+      try { res.json(await fn(req)); }
+      catch (e) {
+        const st = e instanceof ErroAgenda ? e.status : 500;
+        if (st >= 500 && !(e instanceof ErroAgenda)) console.error('[agenda]', e);
+        res.status(st).json({ error: e.message || 'Erro' });
+      }
+    };
+    const sessao = (req) => {
+      const h = req.headers.authorization || '';
+      return verificarToken(h.startsWith('Bearer ') ? h.slice(7) : '');
+    };
+    const ipDe = (req) => String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+
+    // Páginas (mesma página para os dois; o papel vem do endereço)
+    if (express && pastaPublica) {
+      const pagina = (req, res) => {
+        // "/psicologa/" (com barra no fim) quebraria os endereços relativos da página
+        const mm = req.path.match(/\/(psicologa|instrutor)\/$/);
+        if (mm) return res.redirect(301, '../' + mm[1]);
+        res.set('Cache-Control', 'no-cache');
+        res.set('X-Frame-Options', 'DENY');
+        res.sendFile(path.join(pastaPublica, 'index.html'));
+      };
+      app.get(['/agenda', '/agenda/', '/agenda/psicologa', '/agenda/instrutor'], pagina);
+      app.use('/agenda', express.static(pastaPublica, { index: false, maxAge: '10m' }));
+    }
+
+    // API das páginas externas
+    app.post('/agenda/api/login', responder((req) => login(req.body && req.body.usuario, req.body && req.body.senha, ipDe(req), req.body && req.body.papel)));
+    app.get('/agenda/api/eu', responder((req) => sessao(req)));
+    app.get('/agenda/api/vagas', responder((req) => { const s = sessao(req); return { vagas: listarVagas(s.papel, { comAgendados: true }), max: CFG.maxVagas[s.papel], hoje: hojeISO(agora()) }; }));
+    app.post('/agenda/api/vagas', responder((req) => { const s = sessao(req); return abrirVagas(s.papel, req.body && req.body.dias, s.nome); }));
+    app.post('/agenda/api/vagas/:id/remover', responder((req) => { const s = sessao(req); return removerVaga(s.papel, req.params.id, req.body && req.body.quantidade, s.nome); }));
+    app.post('/agenda/api/agendamentos/:id/desmarcar', responder((req) => { const s = sessao(req); return desmarcarProfissional(s.papel, req.params.id, s.nome); }));
+    app.post('/agenda/api/enviar-lista', responder((req) => { const s = sessao(req); return enviarLista(s.papel, s.nome); }));
+
+    // API do Gestão (login Microsoft)
+    const soAdmin = (req) => { if (!req.isAdmin) throw new ErroAgenda('Apenas administradores.', 403); };
+    app.get('/agenda/gestao/vagas', requireAuth, responder((req) => ({ vagas: listarVagas(String(req.query.papel || ''), { soLivres: true }) })));
+    app.post('/agenda/gestao/agendar', requireAuth, responder((req) => ({ agendamento: agendar(req.body || {}, req.atendente) })));
+    app.get('/agenda/gestao/agendamentos', requireAuth, responder((req) => ({ agendamentos: listarAgendamentos(String(req.query.periodo || 'proximos')) })));
+    app.get('/agenda/gestao/cliente/:id', requireAuth, responder((req) => ({ agendamentos: agendamentosCliente(req.params.id) })));
+    app.post('/agenda/gestao/agendamentos/:id/desmarcar', requireAuth, responder((req) => ({ agendamento: desmarcarEquipe(req.params.id, req.atendente) })));
+    app.get('/agenda/gestao/historico', requireAuth, responder((req) => ({ historico: historico(req.query.papel ? String(req.query.papel) : null, req.query.limite) })));
+    app.get('/agenda/gestao/usuarios', requireAuth, responder((req) => { soAdmin(req); return { usuarios: listarUsuarios() }; }));
+    app.post('/agenda/gestao/usuarios', requireAuth, responder((req) => { soAdmin(req); return { usuario: salvarUsuario(req.body || {}, req.atendente) }; }));
+  }
+
+  return {
+    CFG, ErroAgenda, registrar, historico, listarUsuarios, salvarUsuario, login, verificarToken,
+    listarVagas, abrirVagas, removerVaga, desmarcarProfissional, textoLista, enviarLista,
+    agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
+  };
+}
+
+module.exports = { criarAgenda, CFG, hojeISO, fmtData };

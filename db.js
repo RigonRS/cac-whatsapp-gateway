@@ -387,4 +387,4 @@ function salvarExtracaoDoc(itemId, chave, dados) {
     .run(itemId, chave, JSON.stringify(dados), Date.now());
 }
 
-module.exports = { atualizarCorpoChamada, aoMudarPreview, recalcularUltima, recalcularTodasUltimas, atualizarStatus, conversasDoOperador, atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };
+module.exports = { conexao: db, atualizarCorpoChamada, aoMudarPreview, recalcularUltima, recalcularTodasUltimas, atualizarStatus, conversasDoOperador, atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };

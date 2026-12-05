@@ -15,6 +15,7 @@ const wa = require('./wa');
 const agendador = require('./agendador');
 const graph = require('./graph');
 const docsPortal = require('./docsportal');
+const { criarAgenda } = require('./agenda');
 
 // Erros não tratados (ex.: de dentro da biblioteca do WhatsApp) NÃO derrubam mais o
 // programa: antes ele reiniciava e as mensagens que estavam sendo gravadas se perdiam.
@@ -59,6 +60,25 @@ app.use('/media', cors({ origin: corsOrigin }), express.static(path.join(DATA_DI
 
 // ---- Rotas ----
 app.get('/health', (req, res) => res.json({ ok: true }));
+
+// ============================================================
+// AGENDA DE AVALIAÇÕES (psicóloga / instrutor de tiro) — páginas externas com login próprio
+// (agenda.prbelico.com.br) + rotas do Gestão. Ver agenda.js.
+// ============================================================
+const agenda = criarAgenda({
+  db: db.conexao,
+  wa,
+  dataDir: DATA_DIR,
+  aoEnviarWhats: (enviado) => {
+    if (!enviado) return;
+    enviado.author = 'Agenda';
+    if (!enviado.phone) enviado.phone = db.getChatPhone(enviado.jid);
+    db.registrarMensagem({ ...enviado, nomeContato: null });
+    io.emit('message', enviado);
+  },
+  aoMudar: (d) => io.emit('agenda', d),
+});
+agenda.montarRotas(app, { requireAuth, express, pastaPublica: path.join(__dirname, 'public', 'agenda') });
 
 // ============================================================
 // ASSISTENTE (IA local) — leitura de dados protegida por token compartilhado.

@@ -15,6 +15,7 @@ services:
       - gateway
     environment:
       - DOMAIN=${DOMAIN}
+      - AGENDA_DOMAIN=${AGENDA_DOMAIN:-agenda.prbelico.com.br}
     ports:
       - "80:80"
       - "443:443"
