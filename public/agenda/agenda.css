@@ -5,7 +5,11 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; }
-body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--fundo); color: var(--texto); font-size: 16px; line-height: 1.4; min-height: 100vh; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--fundo); color: var(--texto); font-size: 16px; line-height: 1.4; min-height: 100vh; min-height: 100dvh;
+  overflow-x: hidden; touch-action: manipulation; overscroll-behavior-x: none; }
+img { max-width: 100%; }
+.conteudo, .cartao, .topo, .modal { min-width: 0; }
 button, input, select { font: inherit; }
 [hidden] { display: none !important; }
 
@@ -18,7 +22,12 @@ button, input, select { font: inherit; }
 .topo-nome { font-weight: 700; font-size: 16px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topo-usuario { font-size: 12.5px; opacity: .8; }
 @media (min-width: 600px) { .topo-logo { width: 124px; } .topo-sistema { font-size: 13px; } .topo-nome { font-size: 18px; } }
-.login-logo { display: block; width: 100%; max-width: 320px; margin: -4px auto 14px; border-radius: 12px; }
+/* Card de login e de escolha do acesso */
+.cartao.cartao-login { background: #E8DEC6; border: 2px solid #9A6B00; text-align: center; padding: 20px 18px 22px; }
+.cartao-login label { text-align: left; }
+.cartao-login .suave { color: #5b4a24; font-size: 15px; margin: 0 0 6px; }
+.login-logo { display: block; width: 62%; max-width: 230px; height: auto; margin: 0 auto 12px; }
+.cartao-login .menu .btn { min-height: 72px; font-size: 18px; }
 .btn-sair { background: rgba(255,255,255,.15); color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: 10px; padding: 8px 14px; cursor: pointer; }
 
 .conteudo { max-width: 760px; margin: 0 auto; padding: 16px 14px calc(90px + env(safe-area-inset-bottom)); }
@@ -52,9 +61,9 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 .cal-cab { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .cal-cab b { font-size: 17px; text-transform: capitalize; }
 .cal-nav { width: 44px; height: 44px; border-radius: 12px; border: 1.5px solid var(--borda); background: #fff; font-size: 20px; cursor: pointer; }
-.cal-grade { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.cal-grade { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .cal-sem { text-align: center; font-size: 12px; color: var(--suave); font-weight: 600; padding: 4px 0; }
-.cal-dia { aspect-ratio: 1; min-height: 42px; border-radius: 12px; border: 1.5px solid var(--borda); background: #fff; font-size: 16px; cursor: pointer; position: relative; }
+.cal-dia { aspect-ratio: 1; min-width: 0; padding: 0; border-radius: 12px; border: 1.5px solid var(--borda); background: #fff; font-size: 16px; cursor: pointer; position: relative; }
 .cal-dia.vazio { visibility: hidden; }
 .cal-dia:disabled { background: #f8fafc; color: #cbd5e1; cursor: default; border-color: #f1f5f9; }
 .cal-dia.hoje { border-color: var(--azul2); }
@@ -64,9 +73,9 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 
 /* Horários por dia */
 .dia-cab { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.linha-hora { display: grid; grid-template-columns: 1fr 110px 44px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.linha-hora { display: grid; grid-template-columns: minmax(0, 1fr) 104px 44px; gap: 8px; align-items: center; margin-bottom: 8px; }
 .linha-hora .rm { width: 44px; height: 48px; border-radius: 10px; border: 1.5px solid #fecaca; background: #fff; color: var(--vermelho); font-size: 20px; cursor: pointer; }
-.rotulos-hora { display: grid; grid-template-columns: 1fr 110px 44px; gap: 8px; font-size: 12px; color: var(--suave); font-weight: 600; }
+.rotulos-hora { display: grid; grid-template-columns: minmax(0, 1fr) 104px 44px; gap: 8px; font-size: 12px; color: var(--suave); font-weight: 600; }
 
 /* Barra fixa embaixo (celular) */
 .barra { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--borda); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); display: flex; gap: 10px; z-index: 9; box-shadow: 0 -2px 10px rgba(0,0,0,.06); }
@@ -113,3 +122,20 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 .opcao b { display: block; }
 .opcao small { color: var(--suave); font-size: 13px; }
 .opcao:has(input:checked) { border-color: var(--azul2); background: #eff6ff; }
+
+/* Celulares estreitos: tudo cabe na tela, sem precisar de zoom */
+@media (max-width: 380px) {
+  .conteudo { padding-left: 10px; padding-right: 10px; }
+  .cartao { padding: 14px 12px; }
+  .topo { padding-left: 10px; padding-right: 10px; gap: 8px; }
+  .topo-logo { width: 76px; }
+  .topo-sistema { font-size: 10.5px; }
+  .topo-nome { font-size: 14.5px; }
+  .btn-sair { padding: 7px 10px; }
+  .cal-grade { gap: 4px; }
+  .cal-dia { font-size: 15px; border-radius: 10px; }
+  .linha-hora, .rotulos-hora { grid-template-columns: minmax(0, 1fr) 92px 42px; gap: 6px; }
+  .menu .btn { min-height: 84px; font-size: 18px; }
+}
+
+a.btn { text-decoration: none; }

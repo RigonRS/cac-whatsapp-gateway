@@ -535,13 +535,34 @@ function criarAgenda(deps) {
 
     // Páginas (mesma página para os dois; o papel vem do endereço)
     if (express && pastaPublica) {
+      // Textos da prévia do link (WhatsApp etc.) de cada página
+      const PREVIA = {
+        psicologa: { titulo: 'Agenda de Avaliações Psicológicas — P&R Despachante Bélico', desc: 'Acesso da psicóloga: abrir vagas e ver os clientes agendados.' },
+        instrutor: { titulo: 'Agenda de Testes de Tiro — P&R Despachante Bélico', desc: 'Acesso do instrutor de tiro: abrir vagas e ver os clientes agendados.' },
+        '': { titulo: 'Agenda de Avaliações — P&R Despachante Bélico', desc: 'Acesso da psicóloga e do instrutor de tiro.' },
+      };
+      const escAttr = (t) => String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      let modelo = null;
       const pagina = (req, res) => {
-        // "/psicologa/" (com barra no fim) quebraria os endereços relativos da página
+        const caminho = req.originalUrl.split('?')[0];
+        // "/agenda" sem barra quebraria os endereços relativos da página
+        if (caminho === '/agenda') return res.redirect(301, 'agenda/');
+        // "/psicologa/" (com barra no fim) também
         const mm = req.path.match(/\/(psicologa|instrutor)\/$/);
         if (mm) return res.redirect(301, '../' + mm[1]);
+        const papel = (req.path.match(/\/(psicologa|instrutor)$/) || [])[1] || '';
+        // agenda.prbelico.com.br/x chega aqui como /agenda/x (Caddy); em outro endereço a página fica em /agenda/x
+        const hostBruto = String(req.headers.host || '');
+        const host = /^[a-z0-9.:-]+$/i.test(hostBruto) ? hostBruto : 'agenda.prbelico.com.br';
+        const base = `https://${host}${/^agenda\./i.test(host) ? '' : '/agenda'}`;
+        if (!modelo || process.env.NODE_ENV !== 'production') modelo = fs.readFileSync(path.join(pastaPublica, 'index.html'), 'utf8');
+        const p = PREVIA[papel];
+        const html = modelo
+          .replace(/\{\{TITULO\}\}/g, escAttr(p.titulo)).replace(/\{\{DESCRICAO\}\}/g, escAttr(p.desc))
+          .replace(/\{\{IMAGEM\}\}/g, escAttr(`${base}/og-pr.jpg`)).replace(/\{\{URL\}\}/g, escAttr(`${base}/${papel}`));
         res.set('Cache-Control', 'no-cache');
         res.set('X-Frame-Options', 'DENY');
-        res.sendFile(path.join(pastaPublica, 'index.html'));
+        res.type('html').send(html);
       };
       app.get(['/agenda', '/agenda/', '/agenda/psicologa', '/agenda/instrutor'], pagina);
       app.use('/agenda', express.static(pastaPublica, { index: false, maxAge: '10m' }));

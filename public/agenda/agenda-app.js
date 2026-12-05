@@ -14,6 +14,8 @@
   var SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
   var SEM_LONGO = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
   var app = document.getElementById('app');
+  // Sem zoom de pinça (iPhone ignora o user-scalable=no do viewport)
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) { document.addEventListener(ev, function (e) { e.preventDefault(); }, { passive: false }); });
   var chave = 'agenda_token_' + PAPEL;
   var S = { token: null, nome: '', diasSel: [], horarios: {}, mesVis: null, vagas: [] };
 
@@ -83,13 +85,13 @@
 
   // ---------- telas ----------
   function telaEscolha() {
-    var salvo = null; try { salvo = localStorage.getItem('agenda_papel'); } catch (e) {}
-    if (salvo === 'psicologa' || salvo === 'instrutor') { location.replace(BASE + salvo); return; }
-    app.innerHTML = '<div class="cartao centro"><h2>Agenda de Avaliações</h2><p class="suave">Escolha a sua agenda:</p>' +
-      '<div class="menu"><a class="btn btn-pri" href="' + BASE + 'psicologa">🧠 Psicóloga</a><a class="btn btn-pri" href="' + BASE + 'instrutor">🎯 Instrutor de Tiro</a></div></div>';
+    app.innerHTML = '<div class="cartao cartao-login"><img class="login-logo" src="logo-circulo.png" alt="P&amp;R Despachante Bélico">' +
+      '<p class="suave">Escolha o seu acesso:</p>' +
+      '<div class="menu"><a class="btn btn-pri" id="ac-psi" href="' + BASE + 'psicologa">🧠 Acesso Psicóloga</a><a class="btn btn-pri" id="ac-ins" href="' + BASE + 'instrutor">🎯 Acesso Instrutor de Tiro</a></div></div>';
   }
   function telaLogin(msg) {
-    app.innerHTML = '<div class="cartao"><img class="login-logo" src="logo-pr.jpg" alt="Pegoraro &amp; Rigon Despachante Bélico"><h2>Entrar</h2><p class="suave">Agenda ' + (PAPEL === 'psicologa' ? 'da ' : 'do ') + esc(NOME[PAPEL]) + '. Use o login e a senha que o escritório passou.</p>' +
+    var instrucao = PAPEL === 'psicologa' ? 'Insira o login e senha para acessar a Agenda de Avaliações Psicológicas.' : 'Insira o login e senha para acessar a Agenda de Testes de Tiro.';
+    app.innerHTML = '<div class="cartao cartao-login"><img class="login-logo" src="logo-circulo.png" alt="P&amp;R Despachante Bélico"><p class="suave">' + instrucao + '</p>' +
       '<form id="f-login" autocomplete="on"><label for="l-u">Login</label><input type="text" id="l-u" autocomplete="username" autocapitalize="none" spellcheck="false" required>' +
       '<label for="l-s">Senha</label><input type="password" id="l-s" autocomplete="current-password" required>' +
       '<div class="erro" id="l-erro"' + (msg ? '' : ' hidden') + '>' + esc(msg || '') + '</div>' +
