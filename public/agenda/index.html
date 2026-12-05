@@ -26,7 +26,35 @@
   <link rel="manifest" href="manifest.webmanifest?v=2">
   <link rel="icon" href="icone-192.png" type="image/png">
   <link rel="apple-touch-icon" href="icone-192.png">
-  <link rel="stylesheet" href="agenda.css?v=3">
+  <script>
+    // Ajuste automático à tela do celular.
+    // O Chrome com "Site para computador" ligado ignora o viewport e desenha a página com ~980px (fica minúscula):
+    // nesse caso a página é ampliada (zoom) para ocupar exatamente a largura real da tela.
+    (function () {
+      var de = document.documentElement;
+      var teste = +((location.search.match(/[?&]tela=(\d+)/) || [])[1]) || 0; // só para teste
+      function ajustar() {
+        de.style.zoom = '';
+        var larg = de.clientWidth;
+        var vv = window.visualViewport;
+        var cands = [teste, screen.width, vv ? Math.round(vv.width * vv.scale) : 0].filter(function (n) { return n > 0; });
+        var tela = teste || Math.min.apply(null, cands);
+        var toque = teste || navigator.maxTouchPoints > 0 || (window.matchMedia && matchMedia('(pointer: coarse)').matches);
+        var z = (toque && tela > 0 && larg > tela * 1.2) ? larg / tela : 1;
+        if (z > 1) de.style.zoom = String(z);
+        de.style.setProperty('--z', String(z));
+        var ef = larg / z;
+        de.classList.toggle('zoom-celular', z > 1);
+        de.classList.toggle('estreito', ef <= 380);
+        de.classList.toggle('l600', ef >= 600);
+        de.classList.toggle('l761', ef >= 761);
+      }
+      ajustar();
+      window.addEventListener('resize', ajustar);
+      window.addEventListener('orientationchange', function () { setTimeout(ajustar, 250); });
+    })();
+  </script>
+  <link rel="stylesheet" href="agenda.css?v=4">
 </head>
 <body>
   <header class="topo">
@@ -42,6 +70,6 @@
   </header>
   <main id="app" class="conteudo"></main>
   <div id="avisos" class="avisos" aria-live="polite"></div>
-  <script src="agenda-app.js?v=4"></script>
+  <script src="agenda-app.js?v=5"></script>
 </body>
 </html>

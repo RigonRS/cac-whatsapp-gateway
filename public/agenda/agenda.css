@@ -6,7 +6,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--fundo); color: var(--texto); font-size: 16px; line-height: 1.4; min-height: 100vh; min-height: 100dvh;
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--fundo); color: var(--texto); font-size: 16px; line-height: 1.4; min-height: calc(100vh / var(--z, 1));
   overflow-x: hidden; touch-action: manipulation; overscroll-behavior-x: none; }
 img { max-width: 100%; }
 .conteudo, .cartao, .topo, .modal { min-width: 0; }
@@ -21,7 +21,7 @@ button, input, select { font: inherit; }
 .topo-sistema { color: var(--ouro); font-size: 11.5px; font-weight: 600; line-height: 1.25; letter-spacing: .01em; }
 .topo-nome { font-weight: 700; font-size: 16px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topo-usuario { font-size: 12.5px; opacity: .8; }
-@media (min-width: 600px) { .topo-logo { width: 124px; } .topo-sistema { font-size: 13px; } .topo-nome { font-size: 18px; } }
+html.l600 .topo-logo { width: 124px; } html.l600 .topo-sistema { font-size: 13px; } html.l600 .topo-nome { font-size: 18px; }
 /* Card de login e de escolha do acesso */
 .cartao.cartao-login { background: #E8DEC6; border: 2px solid #9A6B00; text-align: center; padding: 20px 18px 22px; }
 .cartao-login label { text-align: left; }
@@ -80,7 +80,7 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 /* Barra fixa embaixo (celular) */
 .barra { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--borda); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); display: flex; gap: 10px; z-index: 9; box-shadow: 0 -2px 10px rgba(0,0,0,.06); }
 .barra .btn { flex: 1; }
-@media (min-width: 761px) { .barra { position: static; background: none; border: none; box-shadow: none; padding: 0; margin-top: 8px; } .conteudo { padding-bottom: 30px; } }
+html.l761 .barra { position: static; background: none; border: none; box-shadow: none; padding: 0; margin-top: 8px; } html.l761 .conteudo { padding-bottom: 30px; }
 
 /* Lista de vagas */
 .dia-titulo { font-weight: 700; font-size: 16px; margin: 18px 4px 8px; color: var(--azul); text-transform: capitalize; }
@@ -107,7 +107,7 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 .modal h3 { font-size: 18px; }
 .modal .acoes { display: flex; gap: 10px; margin-top: 18px; }
 .modal .acoes .btn { flex: 1; }
-@media (min-width: 600px) { .fundo-modal { align-items: center; } .modal { border-radius: 20px; } }
+html.l600 .fundo-modal { align-items: center; } html.l600 .modal { border-radius: 20px; }
 @keyframes sobe { from { transform: translateY(30px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 .avisos { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 60; width: calc(100% - 28px); max-width: 520px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
@@ -124,18 +124,16 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--azul
 .opcao:has(input:checked) { border-color: var(--azul2); background: #eff6ff; }
 
 /* Celulares estreitos: tudo cabe na tela, sem precisar de zoom */
-@media (max-width: 380px) {
-  .conteudo { padding-left: 10px; padding-right: 10px; }
-  .cartao { padding: 14px 12px; }
-  .topo { padding-left: 10px; padding-right: 10px; gap: 8px; }
-  .topo-logo { width: 76px; }
-  .topo-sistema { font-size: 10.5px; }
-  .topo-nome { font-size: 14.5px; }
-  .btn-sair { padding: 7px 10px; }
-  .cal-grade { gap: 4px; }
-  .cal-dia { font-size: 15px; border-radius: 10px; }
-  .linha-hora, .rotulos-hora { grid-template-columns: minmax(0, 1fr) 92px 42px; gap: 6px; }
-  .menu .btn { min-height: 84px; font-size: 18px; }
-}
+html.estreito .conteudo { padding-left: 10px; padding-right: 10px; }
+html.estreito .cartao { padding: 14px 12px; }
+html.estreito .topo { padding-left: 10px; padding-right: 10px; gap: 8px; }
+html.estreito .topo-logo { width: 76px; }
+html.estreito .topo-sistema { font-size: 10.5px; }
+html.estreito .topo-nome { font-size: 14.5px; }
+html.estreito .btn-sair { padding: 7px 10px; }
+html.estreito .cal-grade { gap: 4px; }
+html.estreito .cal-dia { font-size: 15px; border-radius: 10px; }
+html.estreito .linha-hora, html.estreito .rotulos-hora { grid-template-columns: minmax(0, 1fr) 92px 42px; gap: 6px; }
+html.estreito .menu .btn { min-height: 84px; font-size: 18px; }
 
 a.btn { text-decoration: none; }
