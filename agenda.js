@@ -27,7 +27,7 @@ const PAPEIS = ['psicologa', 'instrutor'];
 const TZ = 'America/Sao_Paulo';
 const DIAS_SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
-class ErroAgenda extends Error { constructor(msg, status) { super(msg); this.status = status || 400; } }
+class ErroAgenda extends Error { constructor(msg, status, extra) { super(msg); this.status = status || 400; this.extra = extra || null; } }
 
 // ---- Datas (sempre no horário de Brasília) ----
 function hojeISO(agoraMs) {
@@ -222,9 +222,9 @@ function criarAgenda(deps) {
   function situacaoPsi(a) {
     const hoje = hojeISO(agora());
     if (a.cliente_id) {
-      const ps = db.prepare(`SELECT v.data, v.hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+      const ps = db.prepare(`SELECT v.data, v.hora, v.criado_por FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
         WHERE a.cliente_id = ? AND a.status = 'ativo' AND v.papel = 'psicologa' AND v.removida = 0 AND v.data >= ? ORDER BY v.data, v.hora LIMIT 1`).get(String(a.cliente_id), hoje);
-      if (ps) return `Avaliação Psicológica agendada para ${fmtDataSimples(ps.data)} ${ps.hora}`;
+      if (ps) return `Avaliação Psicológica agendada para ${fmtDataSimples(ps.data)} ${ps.hora}${ps.criado_por ? ` com a psicóloga ${ps.criado_por}` : ''}`;
     }
     const val = String(a.psi_validade || '').slice(0, 10);
     if (dataValida(val) && val >= hoje) return `Avaliação Psicológica ${fmtDataSimples(val)}`;
@@ -458,6 +458,7 @@ function criarAgenda(deps) {
       if (validos.length) throw new ErroAgenda(`${cli.nome} já tem Teste de Tiro válido para ${validos.map(t => `${t.tipo} (até ${fmtDataSimples(t.data)})`).join(', ')}. Não é possível agendar ${validos.length > 1 ? 'esses tipos' : 'esse tipo'}.`);
     }
     let novo;
+    const substituidos = [];
     db.transaction(() => {
       const hoje = hojeISO(agora());
       const atual = getVaga(v.id);
@@ -465,14 +466,30 @@ function criarAgenda(deps) {
       if (montarVaga(atual).livres < 1) throw new ErroAgenda('Esta vaga acabou de ser preenchida. Escolha outro horário.', 409);
       const dup = db.prepare(`SELECT id FROM agenda_agendamentos WHERE vaga_id = ? AND cliente_id = ? AND status = 'ativo'`).get(v.id, String(cli.id));
       if (dup) throw new ErroAgenda('Este cliente já está agendado neste horário.', 409);
+      // Já tem outra data marcada (mesma avaliação, de hoje em diante)? Só troca se o Gestão confirmar (substituir).
+      const antigos = db.prepare(`SELECT a.*, v.data AS v_data, v.hora AS v_hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+        WHERE a.cliente_id = ? AND a.status = 'ativo' AND v.papel = ? AND v.removida = 0 AND v.data >= ? ORDER BY v.data, v.hora`).all(String(cli.id), v.papel, hoje);
+      if (antigos.length && !dados.substituir) {
+        const o = antigos[0];
+        throw new ErroAgenda(`${cli.nome} já possui ${v.papel === 'psicologa' ? 'Avaliação Psicológica agendada' : 'Teste de Tiro agendado'} para ${fmtDataSimples(o.v_data)} às ${o.v_hora}. Desmarque a data antiga antes de marcar outra.`, 409,
+          { codigo: 'ja-agendado', existentes: antigos.map(x => ({ id: x.id, data: x.v_data, hora: x.v_hora, finalidade: x.finalidade, armas: x.armas ? JSON.parse(x.armas) : [] })) });
+      }
+      const tSub = agora();
+      for (const o of antigos) {
+        db.prepare(`UPDATE agenda_agendamentos SET status = 'cancelado', motivo = 'equipe', alterado_por = ?, alterado_em = ? WHERE id = ?`).run(quem || null, tSub, o.id);
+        substituidos.push({ id: o.id, data: o.v_data, hora: o.v_hora });
+      }
       const r = db.prepare(`INSERT INTO agenda_agendamentos (vaga_id, cliente_id, nome, cpf, cr, finalidade, armas, psi_validade, agendado_por, agendado_em, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo')`)
         .run(v.id, String(cli.id), String(cli.nome).slice(0, 120), String(cli.cpf || '').replace(/\D/g, '') || null, cli.cr ? String(cli.cr).slice(0, 40) : null,
           finalidade, v.papel === 'instrutor' ? JSON.stringify(armas) : null, dados.psiValidade ? String(dados.psiValidade).slice(0, 10) : null, quem || null, agora());
       novo = db.prepare(`SELECT * FROM agenda_agendamentos WHERE id = ?`).get(Number(r.lastInsertRowid));
     })();
-    registrar(v.papel, quem, 'gestao', 'Cliente agendado', { agendamentoId: novo.id, cliente: novo.nome, cpf: novo.cpf, clienteId: novo.cliente_id, data: v.data, hora: v.hora, finalidade, armas });
+    substituidos.forEach(o => registrar(v.papel, quem, 'gestao', 'Agendamento desmarcado pela equipe (vaga liberada)', { agendamentoId: o.id, cliente: novo.nome, cpf: novo.cpf, clienteId: novo.cliente_id, data: o.data, hora: o.hora, trocadoPara: `${fmtDataSimples(v.data)} ${v.hora}` }));
+    registrar(v.papel, quem, 'gestao', 'Cliente agendado', { agendamentoId: novo.id, cliente: novo.nome, cpf: novo.cpf, clienteId: novo.cliente_id, data: v.data, hora: v.hora, finalidade, armas, ...(substituidos.length ? { substituiu: substituidos.map(o => `${fmtDataSimples(o.data)} ${o.hora}`) } : {}) });
     aoMudar({ tipo: 'agendado', papel: v.papel });
-    return montarAgendamento(novo, v);
+    const out = montarAgendamento(novo, v);
+    if (substituidos.length) out.substituidos = substituidos;
+    return out;
   }
   // A equipe desmarca: o lugar volta a ficar LIVRE na agenda do profissional.
   function desmarcarEquipe(agId, quem) {
@@ -507,7 +524,7 @@ function criarAgenda(deps) {
       catch (e) {
         const st = e instanceof ErroAgenda ? e.status : 500;
         if (st >= 500 && !(e instanceof ErroAgenda)) console.error('[agenda]', e);
-        res.status(st).json({ error: e.message || 'Erro' });
+        res.status(st).json({ ...(e.extra || {}), error: e.message || 'Erro' });
       }
     };
     const sessao = (req) => {

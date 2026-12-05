@@ -8,6 +8,8 @@
   var NOME = { psicologa: 'Psicóloga', instrutor: 'Instrutor de Tiro' };
   var EMOJI = { psicologa: '🧠', instrutor: '🎯' };
   var MAX = { psicologa: 2, instrutor: 30 };
+  // Botão "Não será possível atender" em cada cliente: escondido por enquanto (a função continua pronta).
+  var MOSTRAR_NAO_ATENDER = false;
   var MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
   var SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
   var SEM_LONGO = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
@@ -251,7 +253,7 @@
                 '<div class="' + classePsi(a.situacaoPsi || '') + '">' + esc(a.situacaoPsi || '') + '</div>';
             }
             return '<div class="cliente"><div class="cliente-nome">👤 ' + esc(a.nome) + '</div><div class="cliente-dados">' + dados + '</div>' +
-              '<button class="btn btn-perigo btn-peq" data-desm="' + a.id + '">Não será possível atender</button></div>';
+              (MOSTRAR_NAO_ATENDER ? '<button class="btn btn-perigo btn-peq" data-desm="' + a.id + '">Não será possível atender</button>' : '') + '</div>';
           }).join('') +
           (v.livres ? '<div style="margin-top:10px"><button class="btn btn-sec btn-peq" data-rem="' + v.id + '">🗑️ Remover vaga' + (PAPEL === 'instrutor' && v.livres > 1 ? 's' : '') + '</button></div>' : '') +
           '</div>';
