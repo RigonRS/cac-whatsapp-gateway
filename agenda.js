@@ -189,7 +189,7 @@ function criarAgenda(deps) {
     }
     if (papelDaPagina && PAPEIS.includes(papelDaPagina) && papelDaPagina !== u.papel) {
       registrar(u.papel, usuario, 'agenda', 'Login recusado', { ip, motivo: 'link do outro profissional' });
-      throw new ErroAgenda(`Este login é da agenda do ${u.papel === 'psicologa' ? 'Psicóloga' : 'Instrutor de Tiro'}. Use o link certo.`, 403);
+      throw new ErroAgenda(`Este login é da agenda ${u.papel === 'psicologa' ? 'da Psicóloga' : 'do Instrutor de Tiro'}. Use o link certo.`, 403);
     }
     tentativas.delete(kUs);
     const payload = b64(JSON.stringify({ u: u.usuario, p: u.papel, v: u.alterado_em, exp: agora() + CFG.tokenHoras * 3600000 }));
@@ -259,6 +259,10 @@ function criarAgenda(deps) {
     return lista;
   }
 
+  // Linha "Psicóloga: *Fulana*" com o nome cadastrado no acesso
+  const linhaProf = (papel, quem) => (quem ? `${CFG.nome[papel]}: *${quem}*` : null);
+  const artigoNome = (papel, quem) => `${CFG.artigo[papel]}${quem ? ` *${quem}*` : ''}`;
+
   async function avisarGrupo(papel, quem, texto) {
     try {
       const enviado = await wa.enviarParaGrupo(CFG.grupo, texto);
@@ -317,7 +321,7 @@ function criarAgenda(deps) {
     registrar(papel, quem, 'agenda', 'Vagas abertas', { vagas: abertas.map(({ data, hora, vagas }) => ({ data, hora, vagas })) });
     const porDia = {};
     abertas.forEach(a => (porDia[a.data] = porDia[a.data] || []).push(a));
-    const linhas = [`${CFG.emoji[papel]} *${CFG.nome[papel].toUpperCase()} — VAGAS ABERTAS*`, ''];
+    const linhas = [`${CFG.emoji[papel]} *${CFG.nome[papel].toUpperCase()} — VAGAS ABERTAS*`, linhaProf(papel, quem), ''].filter(l => l !== null);
     Object.keys(porDia).sort().forEach(d => {
       linhas.push(`📅 *${fmtData(d)}*`);
       porDia[d].forEach(a => linhas.push(`   ${a.hora} — ${a.vagas} vaga${a.vagas > 1 ? 's' : ''}`));
@@ -334,7 +338,7 @@ function criarAgenda(deps) {
     if (!v || v.papel !== papel || v.removida) throw new ErroAgenda('Vaga não encontrada.', 404);
     const info = montarVaga(v);
     if (info.livres < 1) throw new ErroAgenda('Não há vaga livre neste horário. Para tirar um cliente agendado, use "Não será possível atender".');
-    const q = papel === 'psicologa' ? info.livres : parseInt(quantidade, 10);
+    const q = papel === 'psicologa' && (quantidade == null || quantidade === '') ? info.livres : parseInt(quantidade, 10);
     if (!(q >= 1 && q <= info.livres)) throw new ErroAgenda(`Informe de 1 a ${info.livres} vaga(s) para remover.`);
     const novaCap = v.capacidade - q;
     const tudo = info.ocupadas === 0 && novaCap - (v.fechadas || 0) <= 0;
@@ -342,6 +346,33 @@ function criarAgenda(deps) {
     registrar(papel, quem, 'agenda', 'Vaga removida', { data: v.data, hora: v.hora, removidas: q, restam: Math.max(0, novaCap - (v.fechadas || 0) - info.ocupadas) });
     aoMudar({ tipo: 'vaga-removida', papel });
     return { removidas: q, horarioRemovido: tudo };
+  }
+
+  // Remove o horário inteiro: tira as vagas livres e desmarca os clientes agendados
+  // ("não será possível atender" — os lugares fecham e o escritório é avisado).
+  async function removerHorarioComClientes(papel, vagaId, quem) {
+    const v = getVaga(vagaId);
+    if (!v || v.papel !== papel || v.removida) throw new ErroAgenda('Vaga não encontrada.', 404);
+    const ags = db.prepare(`SELECT * FROM agenda_agendamentos WHERE vaga_id = ? AND status = 'ativo' ORDER BY agendado_em`).all(v.id);
+    const info = montarVaga(v);
+    const t = agora();
+    db.transaction(() => {
+      for (const a of ags) db.prepare(`UPDATE agenda_agendamentos SET status = 'desmarcado', motivo = 'profissional', alterado_por = ?, alterado_em = ? WHERE id = ?`).run(quem || null, t, a.id);
+      db.prepare(`UPDATE agenda_vagas SET capacidade = ?, fechadas = COALESCE(fechadas, 0) + ?, removida = 1 WHERE id = ?`).run(v.capacidade - info.livres, ags.length, v.id);
+    })();
+    registrar(papel, quem, 'agenda', 'Vaga removida', { data: v.data, hora: v.hora, removidas: info.livres, restam: 0, clientesDesmarcados: ags.length });
+    ags.forEach(a => registrar(papel, quem, 'agenda', 'Não poderá atender (cliente desmarcado)', { agendamentoId: a.id, cliente: a.nome, cpf: a.cpf, clienteId: a.cliente_id, data: v.data, hora: v.hora, vagaRemovida: true }));
+    let whatsapp = null;
+    if (ags.length) {
+      const nomes = ags.map(a => `*${a.nome || 'cliente'}*${a.cpf ? ` (CPF ${fmtCpf(a.cpf)})` : ''}`);
+      const texto = [`⚠️ *${CFG.nome[papel].toUpperCase()} — VAGA REMOVIDA / NÃO PODERÁ ATENDER*`, '',
+        `${artigoNome(papel, quem)} removeu o horário de ${fmtData(v.data)} às ${v.hora} e não poderá atender ${nomes.join(', ')}.`,
+        '', `O agendamento foi desmarcado. Favor reagendar ${ags.length > 1 ? 'os clientes' : 'o cliente'}.`].join('\n');
+      whatsapp = await avisarGrupo(papel, quem, texto);
+    }
+    ags.forEach(a => aoMudar({ tipo: 'desmarcado-profissional', papel, profissional: quem || '', agendamentoId: a.id, clienteId: a.cliente_id, nome: a.nome, data: v.data, hora: v.hora }));
+    aoMudar({ tipo: 'vaga-removida', papel });
+    return { removidas: info.livres, desmarcados: ags.length, horarioRemovido: true, whatsapp };
   }
 
   // A psicóloga/instrutor não poderá atender: o cliente sai e o lugar FECHA.
@@ -357,17 +388,17 @@ function criarAgenda(deps) {
     })();
     registrar(papel, quem, 'agenda', 'Não poderá atender (cliente desmarcado)', { agendamentoId: a.id, cliente: a.nome, cpf: a.cpf, clienteId: a.cliente_id, data: v.data, hora: v.hora });
     const texto = [`⚠️ *${CFG.nome[papel].toUpperCase()} — NÃO PODERÁ ATENDER*`, '',
-      `${CFG.artigo[papel]} não poderá atender *${a.nome || 'cliente'}*${a.cpf ? ` (CPF ${fmtCpf(a.cpf)})` : ''} em ${fmtData(v.data)} às ${v.hora}.`,
+      `${artigoNome(papel, quem)} não poderá atender *${a.nome || 'cliente'}*${a.cpf ? ` (CPF ${fmtCpf(a.cpf)})` : ''} em ${fmtData(v.data)} às ${v.hora}.`,
       '', 'O agendamento foi desmarcado. Favor reagendar o cliente.'].join('\n');
     const whatsapp = await avisarGrupo(papel, quem, texto);
-    aoMudar({ tipo: 'desmarcado-profissional', papel, agendamentoId: a.id, clienteId: a.cliente_id, nome: a.nome, data: v.data, hora: v.hora });
+    aoMudar({ tipo: 'desmarcado-profissional', papel, profissional: quem || '', agendamentoId: a.id, clienteId: a.cliente_id, nome: a.nome, data: v.data, hora: v.hora });
     return { ok: true, whatsapp };
   }
 
   // Texto com as vagas PREENCHIDAS (de hoje em diante) e os dados dos clientes
-  function textoLista(papel) {
+  function textoLista(papel, quem) {
     const vagas = listarVagas(papel, { comAgendados: true }).filter(v => v.agendados.length);
-    const linhas = [`${CFG.emoji[papel]} *AGENDA ${CFG.nome[papel].toUpperCase()} — CLIENTES AGENDADOS*`, ''];
+    const linhas = [`${CFG.emoji[papel]} *AGENDA ${CFG.nome[papel].toUpperCase()} — CLIENTES AGENDADOS*`, linhaProf(papel, quem), ''].filter(l => l !== null);
     if (!vagas.length) { linhas.push('Nenhum cliente agendado a partir de hoje.'); return linhas.join('\n'); }
     let dia = '';
     let total = 0;
@@ -387,7 +418,7 @@ function criarAgenda(deps) {
     return linhas.join('\n');
   }
   async function enviarLista(papel, quem) {
-    const texto = textoLista(papel);
+    const texto = textoLista(papel, quem);
     const fone = CFG.telefones[papel];
     let jid;
     try { jid = wa.resolverNumero ? await wa.resolverNumero(fone) : String(fone).replace(/\D/g, ''); }
@@ -415,6 +446,16 @@ function criarAgenda(deps) {
       if (!CFG.finalidades.includes(finalidade)) throw new ErroAgenda('Escolha a finalidade do teste de tiro.');
       armas = [...new Set(Array.isArray(dados.armas) ? dados.armas : [])];
       if (!armas.length || armas.length > 4 || armas.some(a => !CFG.armas.includes(a))) throw new ErroAgenda('Escolha de 1 a 4 tipos de arma.');
+    }
+    // Avaliação ainda válida no dia da vaga -> não precisa (nem pode) agendar
+    if (v.papel === 'psicologa') {
+      const val = String(dados.psiValidade || '').slice(0, 10);
+      if (dataValida(val) && val >= v.data) throw new ErroAgenda(`${cli.nome} já tem Avaliação Psicológica válida até ${fmtDataSimples(val)}. Não é possível agendar.`);
+    } else {
+      const validos = (Array.isArray(dados.testesTiro) ? dados.testesTiro : [])
+        .map(t => ({ tipo: String((t && t.tipo) || ''), data: String((t && t.data) || '').slice(0, 10) }))
+        .filter(t => armas.includes(t.tipo) && dataValida(t.data) && t.data >= v.data);
+      if (validos.length) throw new ErroAgenda(`${cli.nome} já tem Teste de Tiro válido para ${validos.map(t => `${t.tipo} (até ${fmtDataSimples(t.data)})`).join(', ')}. Não é possível agendar ${validos.length > 1 ? 'esses tipos' : 'esse tipo'}.`);
     }
     let novo;
     db.transaction(() => {
@@ -494,7 +535,11 @@ function criarAgenda(deps) {
     app.get('/agenda/api/eu', responder((req) => sessao(req)));
     app.get('/agenda/api/vagas', responder((req) => { const s = sessao(req); return { vagas: listarVagas(s.papel, { comAgendados: true }), max: CFG.maxVagas[s.papel], hoje: hojeISO(agora()) }; }));
     app.post('/agenda/api/vagas', responder((req) => { const s = sessao(req); return abrirVagas(s.papel, req.body && req.body.dias, s.nome); }));
-    app.post('/agenda/api/vagas/:id/remover', responder((req) => { const s = sessao(req); return removerVaga(s.papel, req.params.id, req.body && req.body.quantidade, s.nome); }));
+    app.post('/agenda/api/vagas/:id/remover', responder((req) => {
+      const s = sessao(req);
+      if (req.body && req.body.desmarcarClientes) return removerHorarioComClientes(s.papel, req.params.id, s.nome);
+      return removerVaga(s.papel, req.params.id, req.body && req.body.quantidade, s.nome);
+    }));
     app.post('/agenda/api/agendamentos/:id/desmarcar', responder((req) => { const s = sessao(req); return desmarcarProfissional(s.papel, req.params.id, s.nome); }));
     app.post('/agenda/api/enviar-lista', responder((req) => { const s = sessao(req); return enviarLista(s.papel, s.nome); }));
 
@@ -512,7 +557,7 @@ function criarAgenda(deps) {
 
   return {
     CFG, ErroAgenda, registrar, historico, listarUsuarios, salvarUsuario, login, verificarToken,
-    listarVagas, abrirVagas, removerVaga, desmarcarProfissional, textoLista, enviarLista,
+    listarVagas, abrirVagas, removerVaga, removerHorarioComClientes, desmarcarProfissional, textoLista, enviarLista,
     agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
   };
 }

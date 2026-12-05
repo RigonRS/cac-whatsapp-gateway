@@ -65,8 +65,7 @@
 
   // ---------- cabeçalho / sessão ----------
   function cabecalho() {
-    document.getElementById('topo-logo').textContent = PAPEL ? EMOJI[PAPEL] : '📅';
-    document.getElementById('topo-nome').textContent = PAPEL ? 'Agenda — ' + NOME[PAPEL] : 'Agenda de Avaliações';
+    document.getElementById('topo-nome').textContent = PAPEL ? EMOJI[PAPEL] + ' Agenda — ' + NOME[PAPEL] : '📅 Agenda de Avaliações';
     document.getElementById('topo-usuario').textContent = S.token ? S.nome : '';
     document.getElementById('btn-sair').hidden = !S.token;
     document.title = (PAPEL ? NOME[PAPEL] + ' — ' : '') + 'Agenda P&R';
@@ -88,7 +87,7 @@
       '<div class="menu"><a class="btn btn-pri" href="' + BASE + 'psicologa">🧠 Psicóloga</a><a class="btn btn-pri" href="' + BASE + 'instrutor">🎯 Instrutor de Tiro</a></div></div>';
   }
   function telaLogin(msg) {
-    app.innerHTML = '<div class="cartao"><h2>Entrar</h2><p class="suave">Agenda da ' + esc(NOME[PAPEL]) + '. Use o login e a senha que o escritório passou.</p>' +
+    app.innerHTML = '<div class="cartao"><img class="login-logo" src="logo-pr.jpg" alt="Pegoraro &amp; Rigon Despachante Bélico"><h2>Entrar</h2><p class="suave">Agenda ' + (PAPEL === 'psicologa' ? 'da ' : 'do ') + esc(NOME[PAPEL]) + '. Use o login e a senha que o escritório passou.</p>' +
       '<form id="f-login" autocomplete="on"><label for="l-u">Login</label><input type="text" id="l-u" autocomplete="username" autocapitalize="none" spellcheck="false" required>' +
       '<label for="l-s">Senha</label><input type="password" id="l-s" autocomplete="current-password" required>' +
       '<div class="erro" id="l-erro"' + (msg ? '' : ' hidden') + '>' + esc(msg || '') + '</div>' +
@@ -267,9 +266,13 @@
     }).catch(function (e) { app.innerHTML = '<div class="cartao"><p class="erro">' + esc(e.message) + '</p><button class="btn btn-sec" id="l-menu2">Início</button></div>'; var b = document.getElementById('l-menu2'); if (b) b.onclick = telaMenu; });
   }
   function acharVaga(id) { return S.vagas.filter(function (v) { return v.id === id; })[0]; }
+  function opcao(valor, titulo, detalhe) {
+    return '<label class="opcao"><input type="radio" name="op-rem" value="' + esc(valor) + '"><span><b>' + esc(titulo) + '</b>' + (detalhe ? '<small>' + esc(detalhe) + '</small>' : '') + '</span></label>';
+  }
+  function escolhaRem(f) { var r = f.querySelector('input[name=op-rem]:checked'); return r ? { op: r.value } : { erro: 'Escolha uma opção.' }; }
   function removerVaga(id) {
     var v = acharVaga(id); if (!v) return;
-    var p;
+    var p, quando = fmtDia(v.data) + ' às ' + v.hora;
     if (PAPEL === 'instrutor') {
       p = janela({ titulo: 'Remover vagas — ' + fmtCurto(v.data) + ' às ' + v.hora,
         html: '<p class="suave">Há ' + v.livres + ' vaga(s) livre(s) neste horário' + (v.ocupadas ? ' (os ' + v.ocupadas + ' clientes agendados continuam)' : '') + '.</p><label for="q-rem">Quantas vagas remover?</label><input type="number" inputmode="numeric" id="q-rem" min="1" max="' + v.livres + '" value="' + v.livres + '">',
@@ -277,15 +280,37 @@
         coletar: function (f) { var n = parseInt(f.querySelector('#q-rem').value, 10); if (!(n >= 1 && n <= v.livres)) return { erro: 'Informe de 1 a ' + v.livres + '.' }; return { n: n }; } })
         .then(function (r) {
           if (!r) return false;
-          return janela({ titulo: 'Confirmar remoção', html: '<p>Remover <b>' + r.n + ' vaga(s)</b> de ' + esc(fmtDia(v.data)) + ' às <b>' + v.hora + '</b>?</p>', sim: 'Sim, remover', cor: 'btn-perigo' }).then(function (ok) { return ok ? r.n : false; });
+          return janela({ titulo: 'Confirmar remoção', html: '<p>Remover <b>' + r.n + ' vaga(s)</b> de ' + esc(fmtDia(v.data)) + ' às <b>' + v.hora + '</b>?</p>', sim: 'Sim, remover', cor: 'btn-perigo' }).then(function (ok) { return ok ? { quantidade: r.n } : false; });
         });
+    } else if (v.ocupadas > 0) {
+      // Psicóloga: 1 vaga livre + cliente agendado -> só a vaga livre, ou a vaga e o cliente ("não será possível atender")
+      var nomes = (v.agendados || []).map(function (a) { return a.nome; }).join(', ');
+      var umCli = (v.agendados || []).length === 1;
+      p = janela({ titulo: 'Remover vaga — ' + fmtCurto(v.data) + ' às ' + v.hora,
+        html: '<p>Neste horário há <b>' + v.livres + ' vaga livre</b> e <b>' + v.ocupadas + ' cliente' + (umCli ? '' : 's') + ' agendado' + (umCli ? '' : 's') + '</b> (' + esc(nomes) + '). O que deseja fazer?</p>' +
+          opcao('livre', 'Remover só a vaga livre', nomes + (umCli ? ' continua agendado(a).' : ' continuam agendados.')) +
+          opcao('tudo', 'Remover a vaga e informar que não será possível atender ' + nomes, (umCli ? 'O cliente será desmarcado' : 'Os clientes serão desmarcados') + ', o horário sai da agenda e o escritório será avisado no WhatsApp para reagendar.'),
+        sim: 'Remover', cor: 'btn-perigo', coletar: escolhaRem })
+        .then(function (r) { return !r ? false : r.op === 'tudo' ? { desmarcarClientes: true } : { quantidade: v.livres }; });
+    } else if (v.livres > 1) {
+      // Psicóloga: 2 vagas livres -> remover 1 ou as 2
+      p = janela({ titulo: 'Remover vaga — ' + fmtCurto(v.data) + ' às ' + v.hora,
+        html: '<p>Há <b>' + v.livres + ' vagas livres</b> em ' + esc(quando) + '. Quantas deseja remover?</p>' +
+          opcao('1', 'Remover apenas 1 vaga', 'Fica ' + (v.livres - 1) + ' vaga livre neste horário.') +
+          opcao(String(v.livres), 'Remover as ' + v.livres + ' vagas', 'O horário sai da agenda.'),
+        sim: 'Remover', cor: 'btn-perigo', coletar: escolhaRem })
+        .then(function (r) { return r ? { quantidade: Number(r.op) } : false; });
     } else {
-      p = janela({ titulo: 'Remover vaga?', html: '<p>Remover ' + (v.livres > 1 ? 'as <b>' + v.livres + ' vagas livres</b>' : 'a vaga livre') + ' de ' + esc(fmtDia(v.data)) + ' às <b>' + v.hora + '</b>?</p>' + (v.ocupadas ? '<p class="suave">O cliente já agendado neste horário continua.</p>' : ''), sim: 'Sim, remover', cor: 'btn-perigo' })
-        .then(function (ok) { return ok ? v.livres : false; });
+      p = janela({ titulo: 'Remover vaga?', html: '<p>Remover a vaga livre de ' + esc(fmtDia(v.data)) + ' às <b>' + v.hora + '</b>?</p>', sim: 'Sim, remover', cor: 'btn-perigo' })
+        .then(function (ok) { return ok ? { quantidade: v.livres } : false; });
     }
-    p.then(function (n) {
-      if (!n) return;
-      api('vagas/' + id + '/remover', { method: 'POST', body: { quantidade: n } }).then(function () { aviso('Vaga removida.', 'ok'); telaListar(); }).catch(function (e) { aviso(e.message, 'erro', 7000); });
+    p.then(function (corpo) {
+      if (!corpo) return;
+      api('vagas/' + id + '/remover', { method: 'POST', body: corpo }).then(function (r) {
+        if (r.desmarcados) aviso(r.whatsapp && r.whatsapp.ok ? 'Vaga removida e cliente desmarcado. O escritório foi avisado.' : 'Vaga removida e cliente desmarcado, mas não foi possível avisar pelo WhatsApp agora.', r.whatsapp && r.whatsapp.ok ? 'ok' : 'alerta', 6000);
+        else aviso(r.removidas > 1 ? r.removidas + ' vagas removidas.' : 'Vaga removida.', 'ok');
+        telaListar();
+      }).catch(function (e) { aviso(e.message, 'erro', 7000); });
     });
   }
   function desmarcar(agId) {
