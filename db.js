@@ -282,6 +282,12 @@ function editarCorpo(id, body, ts) {
   if (n) recalcularUltima(_jidDaMensagem(id));
   return n;
 }
+// Texto da ligação (recebida -> perdida/atendida), sem marcar como "editada"
+function atualizarCorpoChamada(id, body) {
+  const n = db.prepare(`UPDATE messages SET body = ? WHERE id = ? AND type = 'chamada'`).run(body, id).changes;
+  if (n) recalcularUltima(_jidDaMensagem(id));
+  return n;
+}
 function ocultarMensagem(id) {
   const n = db.prepare(`UPDATE messages SET hidden = 1 WHERE id = ?`).run(id).changes;
   if (n) recalcularUltima(_jidDaMensagem(id));
@@ -381,4 +387,4 @@ function salvarExtracaoDoc(itemId, chave, dados) {
     .run(itemId, chave, JSON.stringify(dados), Date.now());
 }
 
-module.exports = { aoMudarPreview, recalcularUltima, recalcularTodasUltimas, atualizarStatus, conversasDoOperador, atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };
+module.exports = { atualizarCorpoChamada, aoMudarPreview, recalcularUltima, recalcularTodasUltimas, atualizarStatus, conversasDoOperador, atualizarMidia, ultimaMensagemComChave, marcarApagada, editarCorpo, ocultarMensagem, getExtracaoDoc, salvarExtracaoDoc, registrarMensagem, listarChats, listarMensagens, getMensagem, getChatPhone, marcarLido, marcarTodosLidos, marcarNaoLido, setReacao, definirAtendente, salvarContato, listarContatos, limparNomeDono, buscarMensagens, marcarResolvida, setContadorRelatorio };

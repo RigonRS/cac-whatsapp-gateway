@@ -162,7 +162,7 @@ function getSaude() {
 
 let sock = null;
 let estado = { conectado: false, qr: null, numero: null, sincronizando: false, syncProgress: null };
-let handlers = { onMessage: () => {}, onStatus: () => {}, onRefresh: () => {}, onRead: () => {}, onReaction: () => {}, onSync: () => {}, onMessageUpdate: () => {}, onPresence: () => {} };
+let handlers = { onMessage: () => {}, onStatus: () => {}, onRefresh: () => {}, onRead: () => {}, onReaction: () => {}, onSync: () => {}, onMessageUpdate: () => {}, onPresence: () => {}, onCall: () => {} };
 
 // ---- Controle da sincronização de histórico (barra de progresso no front) ----
 let syncTimer = null;
@@ -584,6 +584,12 @@ async function conectar() {
   });
 
   // Reações às mensagens (emoji)
+  // Ligações de voz / vídeo: avisa o painel e deixa registrado na conversa
+  // ("Ligação de voz recebida" -> depois "perdida" ou "atendida no celular").
+  sock.ev.on('call', (calls) => {
+    for (const c of (calls || [])) { processarChamada(c).catch(e => console.error('[wa] chamada:', e.message)); }
+  });
+
   sock.ev.on('messages.reaction', (reactions) => {
     for (const r of (reactions || [])) {
       try {
@@ -726,6 +732,50 @@ async function processarMensagem(m, live = true) {
   if (saude.precisaReparear) saude.precisaReparear = false;
   if (live) handlers.onMessage(registro);
   return true;
+}
+
+// ---- Ligações ----
+const _chamadas = new Map();   // id da chamada -> { jid, video, atendida }
+function textoChamada(video, situacao) {
+  const tipo = video ? 'Chamada de vídeo' : 'Ligação de voz';
+  if (situacao === 'perdida') return `${video ? '📹' : '📞'} ${tipo} perdida`;
+  if (situacao === 'atendida') return `${video ? '📹' : '📞'} ${tipo} atendida (no celular)`;
+  if (situacao === 'recusada') return `${video ? '📹' : '📞'} ${tipo} recusada`;
+  return `${video ? '📹' : '📞'} ${tipo} recebida`;
+}
+async function processarChamada(c) {
+  if (!c || !c.id || !c.from) return;
+  if (c.isGroup || String(c.from).endsWith('@g.us')) return;
+  const status = c.status;            // offer | ringing | accept | reject | timeout | terminate
+  const video = !!c.isVideo;
+  if (status === 'offer') {
+    if (_chamadas.has(c.id)) return;
+    _chamadas.set(c.id, { jid: c.from, video, atendida: false });
+    if (_chamadas.size > 300) _chamadas.delete(_chamadas.keys().next().value);
+    let phone = null;
+    try { phone = await resolverPhone(c.from, { key: { remoteJid: c.from } }); } catch (e) {}
+    const ts = Math.floor((c.date ? new Date(c.date).getTime() : Date.now()) / 1000) || Math.floor(Date.now() / 1000);
+    const registro = {
+      id: 'CALL-' + c.id, jid: c.from, phone, fromMe: false, body: textoChamada(video, 'recebida'), type: 'chamada',
+      mediaName: null, mediaUrl: null, savedPath: null, ts, author: null, nomeContato: nomeSalvo(c.from, phone), raw: null, replyId: null, replyBody: null,
+    };
+    if (db.registrarMensagem(registro) === 'nova') handlers.onMessage(registro);
+    handlers.onCall({ id: c.id, jid: c.from, phone, video, status: 'recebendo', nome: registro.nomeContato || null });
+    return;
+  }
+  const info = _chamadas.get(c.id);
+  if (!info) return;
+  let situacao = null;
+  if (status === 'accept') { info.atendida = true; situacao = 'atendida'; }
+  else if (status === 'reject') situacao = info.atendida ? null : 'recusada';
+  else if (status === 'timeout' || status === 'terminate') situacao = info.atendida ? null : 'perdida';
+  if (!situacao) return;
+  const id = 'CALL-' + c.id;
+  if (db.atualizarCorpoChamada(id, textoChamada(info.video, situacao))) {
+    handlers.onMessageUpdate({ id, jid: info.jid, body: textoChamada(info.video, situacao), chamada: true });
+  }
+  handlers.onCall({ id: c.id, jid: info.jid, video: info.video, status: situacao });
+  if (status === 'timeout' || status === 'terminate' || status === 'reject') _chamadas.delete(c.id);
 }
 
 // Grava um aviso no lugar de uma mensagem que não pôde ser descriptografada

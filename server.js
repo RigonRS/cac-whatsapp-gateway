@@ -425,6 +425,7 @@ wa.initWA({
   onReaction: (d) => io.emit('reaction', d),
   onMessageUpdate: (d) => io.emit('message-update', d),
   onPresence: (d) => io.emit('presence', d),
+  onCall: (d) => io.emit('call', d),
   onSync: (info) => io.emit('sync', info),
 });
 

@@ -273,6 +273,7 @@ function fmtTelefone(digits) {
 // figurinha)? Se sim, não conta como "sem resposta".
 function ehEncerramento(body, type) {
   if (type === 'sticker') return true;          // figurinha sozinha não requer resposta
+  if (type === 'chamada') return /atendida/i.test(String(body || ''));   // ligação atendida: já conversaram
   if (type && type !== 'text') return false;    // imagem/documento/áudio podem precisar de resposta
   const raw = String(body || '').trim();
   if (!raw) return false;
@@ -321,15 +322,41 @@ function relConversasSemResposta(db, agoraEpoch, cfg, opcoes = {}) {
   const ignorados = new Set((cfg.ignorados || []).map(soDigitos).filter(Boolean));
   const persistir = !!opcoes.persistir;
 
-  const chats = db.listarChats() || [];
+  const chats = (db.listarChats() || []).filter(c => {
+    const j = c.jid || '';
+    return j.endsWith('@s.whatsapp.net') || j.endsWith('@lid');                // só conversas individuais
+  });
   const pendentes = [];
 
-  for (const chat of chats) {
-    const jid = chat.jid || '';
-    if (!(jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))) continue; // só conversas individuais
+  // O mesmo contato pode ter duas "metades" no WhatsApp (o número @s.whatsapp.net e o código @lid).
+  // O cliente escreve por uma e a equipe responde pela outra: por isso a conversa é avaliada
+  // pelo TELEFONE (juntando as metades), olhando a última mensagem entre todas elas.
+  const foneDe = (c) => {
+    let f = soDigitos(c.phone);
+    if (!f && String(c.jid).endsWith('@s.whatsapp.net')) f = soDigitos(String(c.jid).split('@')[0]);
+    return f;
+  };
+  const grupos = new Map();
+  for (const c of chats) {
+    const f = foneDe(c);
+    const chave = f.length >= 8 ? 'tel:' + f.slice(-8) : 'jid:' + c.jid;
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(c);
+  }
 
-    let fone = soDigitos(chat.phone);
-    if (!fone && jid.endsWith('@s.whatsapp.net')) fone = soDigitos(jid.split('@')[0]);
+  for (const metades of grupos.values()) {
+    // Última mensagem visível do contato, entre todas as metades
+    let ultima = null, chat = null;
+    for (const c of metades) {
+      const m = (db.listarMensagens(c.jid, 1) || []).slice(-1)[0];
+      if (m && (!ultima || Number(m.ts) > Number(ultima.ts) || (Number(m.ts) === Number(ultima.ts) && m.from_me))) { ultima = m; chat = c; }
+    }
+    if (!chat) continue;
+    const jid = chat.jid;
+    let fone = '';
+    for (const c of metades) { fone = foneDe(c); if (fone) break; }
+    const nomeChat = (metades.find(c => c.name && String(c.name).trim()) || chat).name;
+    const resolvidoTs = Math.max(0, ...metades.map(c => Number(c.resolved_ts) || 0));
 
     // (0) contato ignorado (compara com e sem o 55 do país)
     if (fone) {
@@ -337,10 +364,8 @@ function relConversasSemResposta(db, agoraEpoch, cfg, opcoes = {}) {
       if (ignorados.has(fone) || ignorados.has(f2) || ignorados.has('55' + f2)) continue;
     }
 
-    const msgs = db.listarMensagens(jid, 1) || [];
-    const ultima = msgs[msgs.length - 1];
     if (!ultima || ultima.from_me) continue;                             // (1) a bola está conosco?
-    if (chat.resolved_ts && ultima.ts <= chat.resolved_ts) continue;     // (2) resolvida e sem msg nova
+    if (resolvidoTs && ultima.ts <= resolvidoTs) continue;               // (2) resolvida e sem msg nova
     if (ehEncerramento(ultima.body, ultima.type)) continue;              // (3) agradecimento/encerramento/auto-resposta
 
     if (minutosComerciais(ultima.ts, agoraEpoch, janela) < limiteMin) continue; // (4) tempo mínimo (horário comercial)
@@ -352,7 +377,7 @@ function relConversasSemResposta(db, agoraEpoch, cfg, opcoes = {}) {
     if (Number(chat.report_count_ts) !== Number(ultima.ts)) count = 0;   // cliente mandou algo novo -> zera
     if (maxAparicoes > 0 && count >= maxAparicoes) continue;
 
-    pendentes.push({ jid, fone, nome: chat.name, espera: Math.floor(esperaSeg / 60), body: ultima.body, type: ultima.type, novoCount: count + 1, ts: ultima.ts });
+    pendentes.push({ jid, fone, nome: nomeChat, espera: Math.floor(esperaSeg / 60), body: ultima.body, type: ultima.type, novoCount: count + 1, ts: ultima.ts });
   }
 
   if (!pendentes.length) return null;
