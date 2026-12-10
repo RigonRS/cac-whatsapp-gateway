@@ -20,6 +20,7 @@ const CFG = {
   emoji: { psicologa: '🧠', instrutor: '🎯' },
   finalidades: ['Aquisição', 'Concessão de CR', 'Renovação de CRAF', 'Transferência'],
   armas: ['Carabina/Fuzil/Rifle', 'Espingarda', 'Pistola', 'Revólver'],
+  antecedenciaDias: 3,   // agendar com no mínimo 3 dias de antecedência, contando hoje (hoje = 1º dia)
   tokenHoras: 12,
   tentativas: 8, janelaTentativasMin: 15,
 };
@@ -33,6 +34,12 @@ class ErroAgenda extends Error { constructor(msg, status, extra) { super(msg); t
 function hojeISO(agoraMs) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(agoraMs));
 }
+function somarDias(iso, n) {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+// Primeira data em que a equipe pode agendar um cliente
+function primeiraDataAgendavel(agoraMs) { return somarDias(hojeISO(agoraMs), CFG.antecedenciaDias - 1); }
 function horaAgora(agoraMs) {
   return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(agoraMs));
 }
@@ -600,6 +607,8 @@ function criarAgenda(deps) {
       const hoje = hojeISO(agora());
       const atual = getVaga(v.id);
       if (atual.data < hoje || (atual.data === hoje && atual.hora <= horaAgora(agora()))) throw new ErroAgenda('Este horário já passou.');
+      const minima = primeiraDataAgendavel(agora());
+      if (atual.data < minima) throw new ErroAgenda(`Agendamentos precisam de no mínimo ${CFG.antecedenciaDias} dias de antecedência (contando hoje). A primeira data possível é ${fmtDataSimples(minima)}.`);
       if (montarVaga(atual).livres < 1) throw new ErroAgenda('Esta vaga acabou de ser preenchida. Escolha outro horário.', 409);
       const dup = db.prepare(`SELECT id FROM agenda_agendamentos WHERE vaga_id = ? AND cliente_id = ? AND status = 'ativo'`).get(v.id, String(cli.id));
       if (dup) throw new ErroAgenda('Este cliente já está agendado neste horário.', 409);
@@ -720,7 +729,7 @@ function criarAgenda(deps) {
 
     // API do Gestão (login Microsoft)
     const soAdmin = (req) => { if (!req.isAdmin) throw new ErroAgenda('Apenas administradores.', 403); };
-    app.get('/agenda/gestao/vagas', requireAuth, responder((req) => ({ vagas: listarVagas(String(req.query.papel || ''), { soLivres: true }) })));
+    app.get('/agenda/gestao/vagas', requireAuth, responder((req) => ({ vagas: listarVagas(String(req.query.papel || ''), { soLivres: true }), aPartirDe: primeiraDataAgendavel(agora()), antecedenciaDias: CFG.antecedenciaDias })));
     app.post('/agenda/gestao/agendar', requireAuth, responder(async (req) => {
       const ag = agendar(req.body || {}, req.atendente);
       // V6.16: avisa o profissional no WhatsApp (o agendamento vale mesmo se o aviso falhar)
@@ -746,4 +755,4 @@ function criarAgenda(deps) {
   };
 }
 
-module.exports = { criarAgenda, CFG, hojeISO, fmtData };
+module.exports = { criarAgenda, CFG, hojeISO, fmtData, primeiraDataAgendavel, somarDias };
