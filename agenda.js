@@ -490,13 +490,40 @@ function criarAgenda(deps) {
       '',
       'Agendado por {agendado_por} — P&R Despachante Bélico.',
     ].join('\n'),
+    // V6.18: mensagem enviada ao CLIENTE (o Gestão pergunta antes de enviar)
+    cliente_psicologa: [
+      '🧠 *AVALIAÇÃO PSICOLÓGICA AGENDADA*',
+      '',
+      'Olá, {primeiro_nome}! Sua avaliação psicológica foi agendada:',
+      '',
+      '📅 *{data}* ({dia_semana}) às *{hora}*',
+      '👤 Psicóloga: {profissional}',
+      '',
+      'Em caso de dúvida ou imprevisto, fale com a gente por aqui.',
+      'P&R Despachante Bélico.',
+    ].join('\n'),
+    cliente_instrutor: [
+      '🎯 *TESTE DE TIRO AGENDADO*',
+      '',
+      'Olá, {primeiro_nome}! Seu teste de tiro foi agendado:',
+      '',
+      '📅 *{data}* ({dia_semana}) às *{hora}*',
+      '👤 Instrutor: {profissional}',
+      'Armas: {armas}',
+      '',
+      'Em caso de dúvida ou imprevisto, fale com a gente por aqui.',
+      'P&R Despachante Bélico.',
+    ].join('\n'),
   };
+  const MODELOS = ['psicologa', 'instrutor', 'cliente_psicologa', 'cliente_instrutor'];
+  const papelDoModelo = (k) => String(k).replace(/^cliente_/, '');
   const VARIAVEIS_MODELO = [
     { chave: 'profissional', desc: 'nome da psicóloga/instrutor (do acesso)' },
     { chave: 'data', desc: 'data da vaga (DD/MM/AAAA)' },
     { chave: 'dia_semana', desc: 'dia da semana (seg, ter...)' },
     { chave: 'hora', desc: 'horário da vaga' },
     { chave: 'cliente', desc: 'nome do cliente' },
+    { chave: 'primeiro_nome', desc: 'primeiro nome do cliente' },
     { chave: 'cpf', desc: 'CPF do cliente' },
     { chave: 'cr', desc: 'número do CR (teste de tiro)' },
     { chave: 'finalidade', desc: 'finalidade do teste de tiro' },
@@ -508,7 +535,7 @@ function criarAgenda(deps) {
   const chaveModelo = (papel) => 'modelo_agendado_' + papel;
   function lerConfig() {
     const modelos = {}, alterados = {};
-    PAPEIS.forEach(p => {
+    MODELOS.forEach(p => {
       const r = db.prepare(`SELECT valor, alterado_em, alterado_por FROM agenda_config WHERE chave = ?`).get(chaveModelo(p));
       modelos[p] = (r && r.valor) || MODELO_PADRAO[p];
       alterados[p] = r && r.valor ? { em: r.alterado_em, por: r.alterado_por } : null;
@@ -518,7 +545,7 @@ function criarAgenda(deps) {
   function salvarConfig(dados, quem) {
     const modelos = (dados && dados.modelos) || {};
     const t = agora();
-    PAPEIS.forEach(p => {
+    MODELOS.forEach(p => {
       if (modelos[p] === undefined) return;
       const txt = String(modelos[p] || '').replace(/\r\n/g, '\n').trim();
       if (txt.length > 3000) throw new ErroAgenda('A mensagem está muito grande (máximo de 3000 caracteres).');
@@ -527,7 +554,7 @@ function criarAgenda(deps) {
       if (!txt || txt === MODELO_PADRAO[p]) db.prepare(`DELETE FROM agenda_config WHERE chave = ?`).run(chaveModelo(p));
       else db.prepare(`INSERT INTO agenda_config (chave, valor, alterado_em, alterado_por) VALUES (?, ?, ?, ?)
         ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, alterado_em = excluded.alterado_em, alterado_por = excluded.alterado_por`).run(chaveModelo(p), txt, t, quem || null);
-      if ((txt || MODELO_PADRAO[p]) !== anterior) registrar(p, quem, 'gestao', 'Modelo da mensagem de agendamento alterado', { padrao: !txt || txt === MODELO_PADRAO[p] });
+      if ((txt || MODELO_PADRAO[p]) !== anterior) registrar(papelDoModelo(p), quem, 'gestao', p.startsWith('cliente_') ? 'Modelo da mensagem ao cliente alterado' : 'Modelo da mensagem de agendamento alterado', { padrao: !txt || txt === MODELO_PADRAO[p] });
     });
     return lerConfig();
   }
@@ -540,14 +567,17 @@ function criarAgenda(deps) {
     const dono = us.filter(u => v.criado_por && (u.nome === v.criado_por || u.usuario === v.criado_por));
     return dono.length ? dono : us;
   }
-  function textoAgendado(ag, v, profissional, quem) {
+  function varsAgendamento(ag, v, profissional, quem) {
     const [y, m, d] = String(v.data).split('-').map(Number);
     const info = montarVaga(v);
-    const vars = {
+    return {
       profissional, data: fmtDataSimples(v.data), dia_semana: DIAS_SEM[new Date(Date.UTC(y, m - 1, d)).getUTCDay()], hora: v.hora,
-      cliente: ag.nome, cpf: fmtCpf(ag.cpf), cr: ag.cr, finalidade: ag.finalidade, armas: (ag.armas || []).join(', '),
+      cliente: ag.nome, primeiro_nome: String(ag.nome || '').trim().split(/\s+/)[0] || '', cpf: fmtCpf(ag.cpf), cr: ag.cr, finalidade: ag.finalidade, armas: (ag.armas || []).join(', '),
       situacao_psi: v.papel === 'instrutor' ? (ag.situacaoPsi || '') : '', agendado_por: quem, vagas_livres: String(info.livres),
     };
+  }
+  function textoAgendado(ag, v, profissional, quem) {
+    const vars = varsAgendamento(ag, v, profissional, quem);
     let texto = preencherModelo(lerConfig().modelos[v.papel], vars);
     if ((ag.substituidos || []).length) {
       texto += `\n\n(Obs.: este cliente estava agendado em ${ag.substituidos.map(o => `${fmtDataSimples(o.data)} às ${o.hora}`).join(', ')} — essa data foi desmarcada e a vaga ficou livre.)`;
@@ -576,6 +606,38 @@ function criarAgenda(deps) {
       }
     }
     return { enviados, falhas, semCelular: false };
+  }
+
+  // ---- V6.18: mensagem ao CLIENTE sobre o agendamento (a equipe confirma no Gestão antes) ----
+  function nomeProfissionalDaVaga(v) {
+    const us = db.prepare(`SELECT nome, usuario FROM agenda_usuarios WHERE papel = ? AND ativo = 1 ORDER BY usuario`).all(v.papel);
+    const dono = us.find(u => v.criado_por && (u.nome === v.criado_por || u.usuario === v.criado_por));
+    return (dono && (dono.nome || dono.usuario)) || v.criado_por || (us[0] && (us[0].nome || us[0].usuario)) || '';
+  }
+  function textoCliente(agId, quem) {
+    const a = db.prepare(`SELECT * FROM agenda_agendamentos WHERE id = ?`).get(Number(agId));
+    if (!a) throw new ErroAgenda('Agendamento não encontrado.', 404);
+    const v = getVaga(a.vaga_id);
+    if (!v) throw new ErroAgenda('Vaga não encontrada.', 404);
+    const ag = { nome: a.nome, cpf: a.cpf, cr: a.cr, finalidade: a.finalidade, armas: a.armas ? JSON.parse(a.armas) : [] };
+    if (v.papel === 'instrutor') { try { ag.situacaoPsi = situacaoPsi(a); } catch (e) {} }
+    const texto = preencherModelo(lerConfig().modelos['cliente_' + v.papel], varsAgendamento(ag, v, nomeProfissionalDaVaga(v), quem || a.agendado_por));
+    return { a, v, texto };
+  }
+  async function avisarCliente(agId, telefone, quem, opts) {
+    const { a, v, texto } = textoCliente(agId, quem);
+    if (opts && opts.previa) return { texto };
+    if (a.status !== 'ativo') throw new ErroAgenda('Este agendamento não está mais ativo.', 409);
+    const fone = soDigitos(telefone);
+    if (fone.length < 10 || fone.length > 13) throw new ErroAgenda('Celular do cliente inválido.');
+    try {
+      await comPrazo(enviarParaNumero(fone, texto), 20000);
+    } catch (e) {
+      registrar(v.papel, quem, 'gestao', 'Falha ao enviar aviso de agendamento ao cliente', { cliente: a.nome, celular: fone, erro: e.message });
+      throw new ErroAgenda('Não foi possível enviar o WhatsApp ao cliente: ' + e.message, 503);
+    }
+    registrar(v.papel, quem, 'gestao', 'Aviso de agendamento enviado ao cliente', { cliente: a.nome, celular: fone, data: v.data, hora: v.hora });
+    return { ok: true, para: fone, texto };
   }
 
   // ---- Gestão ----
@@ -737,6 +799,8 @@ function criarAgenda(deps) {
       catch (e) { ag.avisoProfissional = { enviados: [], falhas: [{ erro: e.message }] }; }
       return { agendamento: ag };
     }));
+    app.post('/agenda/gestao/agendamentos/:id/avisar-cliente', requireAuth, responder((req) =>
+      avisarCliente(req.params.id, (req.body || {}).telefone, req.atendente, { previa: !!(req.body || {}).previa })));
     app.get('/agenda/gestao/agendamentos', requireAuth, responder((req) => ({ agendamentos: listarAgendamentos(String(req.query.periodo || 'proximos')) })));
     app.get('/agenda/gestao/cliente/:id', requireAuth, responder((req) => ({ agendamentos: agendamentosCliente(req.params.id) })));
     app.post('/agenda/gestao/agendamentos/:id/desmarcar', requireAuth, responder((req) => ({ agendamento: desmarcarEquipe(req.params.id, req.atendente) })));
@@ -752,6 +816,7 @@ function criarAgenda(deps) {
     listarVagas, abrirVagas, removerVaga, removerHorarioComClientes, desmarcarProfissional, textoLista, enviarLista,
     agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
     lerConfig, salvarConfig, preencherModelo, avisarProfissionalAgendado, textoAgendado, destinatariosDaVaga, MODELO_PADRAO,
+    avisarCliente, textoCliente,
   };
 }
 
