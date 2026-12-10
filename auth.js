@@ -49,6 +49,7 @@ function nomeAtendente(decoded) {
   if (local.includes('recepcao')) return 'Andrieli';
   if (local.includes('geison')) return 'Geison';
   if (local.includes('janaina')) return 'Janaína';
+  if (local.includes('julia')) return 'Julia';
   if (local.includes('priscila')) return 'Priscila';
   if (local.includes('matheus')) return 'Matheus';
   if (local.includes('simone')) return 'Simone';
@@ -69,6 +70,7 @@ const ATENDENTES_AUTORIZADOS = new Set([
   'recepcao@simonebpegoraro.onmicrosoft.com',
   'geison@simonebpegoraro.onmicrosoft.com',
   'janaina@simonebpegoraro.onmicrosoft.com',
+  'julia@simonebpegoraro.onmicrosoft.com',
 ]);
 function emailDoToken(decoded) {
   return String(decoded.preferred_username || decoded.email || '').toLowerCase().trim();
@@ -95,6 +97,6 @@ async function requireAuth(req, res, next) {
 }
 
 // Operadores da equipe (lista do painel "quem está online").
-const NOMES_OPERADORES = ['Andrieli', 'Geison', 'Janaína', 'Matheus', 'Priscila', 'Simone'];
+const NOMES_OPERADORES = ['Andrieli', 'Geison', 'Janaína', 'Julia', 'Matheus', 'Priscila', 'Simone'];
 
 module.exports = { verifyIdToken, nomeAtendente, isAdmin, requireAuth, atendenteAutorizado, NOMES_OPERADORES };

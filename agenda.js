@@ -98,6 +98,13 @@ function criarAgenda(deps) {
     CREATE INDEX IF NOT EXISTS idx_agenda_hist_ts ON agenda_historico(ts);
   `);
 
+  // V6.16: celular de cada acesso (para onde vão os WhatsApps do profissional) e configurações (modelo de mensagem)
+  try {
+    const cols = db.prepare(`PRAGMA table_info(agenda_usuarios)`).all().map(c => c.name);
+    if (!cols.includes('celular')) db.exec(`ALTER TABLE agenda_usuarios ADD COLUMN celular TEXT`);
+  } catch (e) { console.error('[agenda] coluna celular:', e.message); }
+  db.exec(`CREATE TABLE IF NOT EXISTS agenda_config (chave TEXT PRIMARY KEY, valor TEXT, alterado_em INTEGER, alterado_por TEXT)`);
+
   // ---- Segredo das sessões ----
   let segredo = process.env.AGENDA_SECRET || '';
   if (!segredo) {
@@ -126,7 +133,7 @@ function criarAgenda(deps) {
 
   // ---- Usuários (criados no Gestão por um admin) ----
   function listarUsuarios() {
-    return db.prepare(`SELECT usuario, papel, nome, ativo, criado_em, alterado_em, alterado_por FROM agenda_usuarios ORDER BY papel, usuario`).all();
+    return db.prepare(`SELECT usuario, papel, nome, celular, ativo, criado_em, alterado_em, alterado_por FROM agenda_usuarios ORDER BY papel, usuario`).all();
   }
   function salvarUsuario(dados, quem) {
     const usuario = String(dados.usuario || '').trim().toLowerCase();
@@ -137,25 +144,32 @@ function criarAgenda(deps) {
     const nome = String(dados.nome != null ? dados.nome : (existente && existente.nome) || '').trim().slice(0, 80);
     const ativo = dados.ativo === undefined ? (existente ? existente.ativo : 1) : (dados.ativo ? 1 : 0);
     const senha = dados.senha != null ? String(dados.senha) : '';
+    // Celular (WhatsApp) do profissional: só dígitos; vazio = sem celular
+    let celular = existente ? (existente.celular || '') : '';
+    if (dados.celular !== undefined) {
+      celular = String(dados.celular || '').replace(/\D/g, '');
+      if (celular && !(celular.length >= 10 && celular.length <= 13)) throw new ErroAgenda('Celular inválido: informe o DDD e o número (ex.: 54 99999-9999).');
+    }
     if (!existente && !senha) throw new ErroAgenda('Informe a senha do novo acesso.');
     if (senha && senha.length < 6) throw new ErroAgenda('A senha precisa ter pelo menos 6 caracteres.');
     const t = agora();
     const mudancas = [];
     if (!existente) {
       const { hash, salt } = hashSenha(senha);
-      db.prepare(`INSERT INTO agenda_usuarios (usuario, papel, nome, senha_hash, salt, ativo, criado_em, alterado_em, alterado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(usuario, papel, nome, hash, salt, ativo, t, t, quem || null);
-      registrar(papel, quem, 'gestao', 'Acesso criado', { usuario, nome });
+      db.prepare(`INSERT INTO agenda_usuarios (usuario, papel, nome, senha_hash, salt, ativo, criado_em, alterado_em, alterado_por, celular) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(usuario, papel, nome, hash, salt, ativo, t, t, quem || null, celular || null);
+      registrar(papel, quem, 'gestao', 'Acesso criado', { usuario, nome, ...(celular ? { celular } : {}) });
     } else {
       let hash = existente.senha_hash, salt = existente.salt;
       if (senha) { ({ hash, salt } = hashSenha(senha)); mudancas.push('senha trocada'); }
       if (papel !== existente.papel) mudancas.push(`papel: ${existente.papel} → ${papel}`);
       if (nome !== (existente.nome || '')) mudancas.push(`nome: ${existente.nome || '—'} → ${nome || '—'}`);
       if (ativo !== existente.ativo) mudancas.push(ativo ? 'reativado' : 'desativado');
+      if (celular !== (existente.celular || '')) mudancas.push(`celular: ${existente.celular || '—'} → ${celular || '—'}`);
       // alterado_em muda -> sessões abertas deixam de valer (troca de senha / desativação)
       const invalida = !!senha || ativo !== existente.ativo || papel !== existente.papel;
-      db.prepare(`UPDATE agenda_usuarios SET papel = ?, nome = ?, senha_hash = ?, salt = ?, ativo = ?, alterado_em = ?, alterado_por = ? WHERE usuario = ?`)
-        .run(papel, nome, hash, salt, ativo, invalida ? t : existente.alterado_em, quem || null, usuario);
+      db.prepare(`UPDATE agenda_usuarios SET papel = ?, nome = ?, senha_hash = ?, salt = ?, ativo = ?, alterado_em = ?, alterado_por = ?, celular = ? WHERE usuario = ?`)
+        .run(papel, nome, hash, salt, ativo, invalida ? t : existente.alterado_em, quem || null, celular || null, usuario);
       registrar(papel, quem, 'gestao', 'Acesso alterado', { usuario, mudancas });
     }
     return listarUsuarios().find(u => u.usuario === usuario);
@@ -417,21 +431,144 @@ function criarAgenda(deps) {
     linhas.push('', `Total: ${total} cliente(s).`);
     return linhas.join('\n');
   }
-  async function enviarLista(papel, quem) {
-    const texto = textoLista(papel, quem);
-    const fone = CFG.telefones[papel];
+  // Envia um texto para um número (resolve o número no WhatsApp antes). Lança erro se falhar.
+  async function enviarParaNumero(fone, texto) {
     let jid;
     try { jid = wa.resolverNumero ? await wa.resolverNumero(fone) : String(fone).replace(/\D/g, ''); }
-    catch (e) { registrar(papel, quem, 'agenda', 'Falha ao enviar lista por WhatsApp', { erro: e.message }); throw new ErroAgenda('Não foi possível enviar: ' + e.message, 503); }
+    catch (e) { throw new Error('número não encontrado no WhatsApp (' + e.message + ')'); }
+    const enviado = await wa.sendText(jid, texto);
+    try { aoEnviarWhats(enviado); } catch (e) {}
+    return enviado;
+  }
+  const soDigitos = (v) => String(v || '').replace(/\D/g, '');
+  // V6.16: a lista vai para o celular cadastrado no acesso de quem pediu (se não tiver, o número padrão)
+  async function enviarLista(papel, quem, usuarioLogin) {
+    const texto = textoLista(papel, quem);
+    const u = usuarioLogin ? db.prepare(`SELECT celular FROM agenda_usuarios WHERE usuario = ?`).get(usuarioLogin) : null;
+    const fone = (u && soDigitos(u.celular).length >= 10) ? u.celular : CFG.telefones[papel];
     try {
-      const enviado = await wa.sendText(jid, texto);
-      try { aoEnviarWhats(enviado); } catch (e) {}
+      await enviarParaNumero(fone, texto);
     } catch (e) {
       registrar(papel, quem, 'agenda', 'Falha ao enviar lista por WhatsApp', { erro: e.message });
       throw new ErroAgenda('Não foi possível enviar o WhatsApp: ' + e.message, 503);
     }
     registrar(papel, quem, 'agenda', 'Lista enviada por WhatsApp', { para: fone });
     return { ok: true, para: fone };
+  }
+
+  // ---- V6.16: mensagem automática ao profissional quando um cliente é agendado ----
+  const MODELO_PADRAO = {
+    psicologa: [
+      '🧠 *NOVO AGENDAMENTO — AVALIAÇÃO PSICOLÓGICA*',
+      '',
+      'Olá, {profissional}! Uma vaga da sua agenda foi preenchida:',
+      '',
+      '📅 *{data}* ({dia_semana}) às *{hora}*',
+      '👤 *{cliente}*',
+      'CPF: {cpf}',
+      '',
+      'Agendado por {agendado_por} — P&R Despachante Bélico.',
+    ].join('\n'),
+    instrutor: [
+      '🎯 *NOVO AGENDAMENTO — TESTE DE TIRO*',
+      '',
+      'Olá, {profissional}! Uma vaga da sua agenda foi preenchida:',
+      '',
+      '📅 *{data}* ({dia_semana}) às *{hora}*',
+      '👤 *{cliente}*',
+      'CPF: {cpf} · CR: {cr}',
+      'Finalidade: {finalidade}',
+      'Armas: {armas}',
+      '{situacao_psi}',
+      '',
+      'Agendado por {agendado_por} — P&R Despachante Bélico.',
+    ].join('\n'),
+  };
+  const VARIAVEIS_MODELO = [
+    { chave: 'profissional', desc: 'nome da psicóloga/instrutor (do acesso)' },
+    { chave: 'data', desc: 'data da vaga (DD/MM/AAAA)' },
+    { chave: 'dia_semana', desc: 'dia da semana (seg, ter...)' },
+    { chave: 'hora', desc: 'horário da vaga' },
+    { chave: 'cliente', desc: 'nome do cliente' },
+    { chave: 'cpf', desc: 'CPF do cliente' },
+    { chave: 'cr', desc: 'número do CR (teste de tiro)' },
+    { chave: 'finalidade', desc: 'finalidade do teste de tiro' },
+    { chave: 'armas', desc: 'tipos de arma do teste de tiro' },
+    { chave: 'situacao_psi', desc: 'situação da avaliação psicológica (teste de tiro)' },
+    { chave: 'agendado_por', desc: 'quem agendou no Gestão' },
+    { chave: 'vagas_livres', desc: 'lugares que ainda sobram no horário' },
+  ];
+  const chaveModelo = (papel) => 'modelo_agendado_' + papel;
+  function lerConfig() {
+    const modelos = {}, alterados = {};
+    PAPEIS.forEach(p => {
+      const r = db.prepare(`SELECT valor, alterado_em, alterado_por FROM agenda_config WHERE chave = ?`).get(chaveModelo(p));
+      modelos[p] = (r && r.valor) || MODELO_PADRAO[p];
+      alterados[p] = r && r.valor ? { em: r.alterado_em, por: r.alterado_por } : null;
+    });
+    return { modelos, padroes: MODELO_PADRAO, variaveis: VARIAVEIS_MODELO, alterados };
+  }
+  function salvarConfig(dados, quem) {
+    const modelos = (dados && dados.modelos) || {};
+    const t = agora();
+    PAPEIS.forEach(p => {
+      if (modelos[p] === undefined) return;
+      const txt = String(modelos[p] || '').replace(/\r\n/g, '\n').trim();
+      if (txt.length > 3000) throw new ErroAgenda('A mensagem está muito grande (máximo de 3000 caracteres).');
+      const anterior = (db.prepare(`SELECT valor FROM agenda_config WHERE chave = ?`).get(chaveModelo(p)) || {}).valor || MODELO_PADRAO[p];
+      // vazio ou igual ao padrão = volta a usar o padrão
+      if (!txt || txt === MODELO_PADRAO[p]) db.prepare(`DELETE FROM agenda_config WHERE chave = ?`).run(chaveModelo(p));
+      else db.prepare(`INSERT INTO agenda_config (chave, valor, alterado_em, alterado_por) VALUES (?, ?, ?, ?)
+        ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, alterado_em = excluded.alterado_em, alterado_por = excluded.alterado_por`).run(chaveModelo(p), txt, t, quem || null);
+      if ((txt || MODELO_PADRAO[p]) !== anterior) registrar(p, quem, 'gestao', 'Modelo da mensagem de agendamento alterado', { padrao: !txt || txt === MODELO_PADRAO[p] });
+    });
+    return lerConfig();
+  }
+  function preencherModelo(modelo, vars) {
+    return String(modelo).replace(/\{(\w+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? (String(vars[k] == null ? '' : vars[k]).trim() || '—') : m));
+  }
+  // Quem recebe: o profissional que abriu a vaga (se tiver celular); senão, os acessos ativos daquela agenda com celular
+  function destinatariosDaVaga(v) {
+    const us = db.prepare(`SELECT * FROM agenda_usuarios WHERE papel = ? AND ativo = 1 ORDER BY usuario`).all(v.papel).filter(u => soDigitos(u.celular).length >= 10);
+    const dono = us.filter(u => v.criado_por && (u.nome === v.criado_por || u.usuario === v.criado_por));
+    return dono.length ? dono : us;
+  }
+  function textoAgendado(ag, v, profissional, quem) {
+    const [y, m, d] = String(v.data).split('-').map(Number);
+    const info = montarVaga(v);
+    const vars = {
+      profissional, data: fmtDataSimples(v.data), dia_semana: DIAS_SEM[new Date(Date.UTC(y, m - 1, d)).getUTCDay()], hora: v.hora,
+      cliente: ag.nome, cpf: fmtCpf(ag.cpf), cr: ag.cr, finalidade: ag.finalidade, armas: (ag.armas || []).join(', '),
+      situacao_psi: v.papel === 'instrutor' ? (ag.situacaoPsi || '') : '', agendado_por: quem, vagas_livres: String(info.livres),
+    };
+    let texto = preencherModelo(lerConfig().modelos[v.papel], vars);
+    if ((ag.substituidos || []).length) {
+      texto += `\n\n(Obs.: este cliente estava agendado em ${ag.substituidos.map(o => `${fmtDataSimples(o.data)} às ${o.hora}`).join(', ')} — essa data foi desmarcada e a vaga ficou livre.)`;
+    }
+    return texto;
+  }
+  const comPrazo = (promessa, ms) => Promise.race([promessa, new Promise((_, rej) => setTimeout(() => rej(new Error('o WhatsApp demorou para responder')), ms))]);
+  async function avisarProfissionalAgendado(ag, quem) {
+    const v = getVaga(ag.vagaId);
+    if (!v) return { enviados: [], falhas: [], semCelular: true };
+    const dest = destinatariosDaVaga(v);
+    if (!dest.length) {
+      registrar(v.papel, quem, 'sistema', 'Aviso de agendamento não enviado (acesso sem celular)', { cliente: ag.nome, data: v.data, hora: v.hora });
+      return { enviados: [], falhas: [], semCelular: true };
+    }
+    const enviados = [], falhas = [];
+    for (const u of dest) {
+      const prof = u.nome || u.usuario;
+      try {
+        await comPrazo(enviarParaNumero(u.celular, textoAgendado(ag, v, prof, quem)), 20000);
+        enviados.push(prof);
+        registrar(v.papel, quem, 'sistema', 'Aviso de agendamento enviado por WhatsApp', { para: prof, celular: u.celular, cliente: ag.nome, data: v.data, hora: v.hora });
+      } catch (e) {
+        falhas.push({ para: prof, erro: e.message });
+        registrar(v.papel, quem, 'sistema', 'Falha ao enviar aviso de agendamento', { para: prof, celular: u.celular, cliente: ag.nome, erro: e.message });
+      }
+    }
+    return { enviados, falhas, semCelular: false };
   }
 
   // ---- Gestão ----
@@ -579,24 +716,33 @@ function criarAgenda(deps) {
       return removerVaga(s.papel, req.params.id, req.body && req.body.quantidade, s.nome);
     }));
     app.post('/agenda/api/agendamentos/:id/desmarcar', responder((req) => { const s = sessao(req); return desmarcarProfissional(s.papel, req.params.id, s.nome); }));
-    app.post('/agenda/api/enviar-lista', responder((req) => { const s = sessao(req); return enviarLista(s.papel, s.nome); }));
+    app.post('/agenda/api/enviar-lista', responder((req) => { const s = sessao(req); return enviarLista(s.papel, s.nome, s.usuario); }));
 
     // API do Gestão (login Microsoft)
     const soAdmin = (req) => { if (!req.isAdmin) throw new ErroAgenda('Apenas administradores.', 403); };
     app.get('/agenda/gestao/vagas', requireAuth, responder((req) => ({ vagas: listarVagas(String(req.query.papel || ''), { soLivres: true }) })));
-    app.post('/agenda/gestao/agendar', requireAuth, responder((req) => ({ agendamento: agendar(req.body || {}, req.atendente) })));
+    app.post('/agenda/gestao/agendar', requireAuth, responder(async (req) => {
+      const ag = agendar(req.body || {}, req.atendente);
+      // V6.16: avisa o profissional no WhatsApp (o agendamento vale mesmo se o aviso falhar)
+      try { ag.avisoProfissional = await avisarProfissionalAgendado(ag, req.atendente); }
+      catch (e) { ag.avisoProfissional = { enviados: [], falhas: [{ erro: e.message }] }; }
+      return { agendamento: ag };
+    }));
     app.get('/agenda/gestao/agendamentos', requireAuth, responder((req) => ({ agendamentos: listarAgendamentos(String(req.query.periodo || 'proximos')) })));
     app.get('/agenda/gestao/cliente/:id', requireAuth, responder((req) => ({ agendamentos: agendamentosCliente(req.params.id) })));
     app.post('/agenda/gestao/agendamentos/:id/desmarcar', requireAuth, responder((req) => ({ agendamento: desmarcarEquipe(req.params.id, req.atendente) })));
     app.get('/agenda/gestao/historico', requireAuth, responder((req) => ({ historico: historico(req.query.papel ? String(req.query.papel) : null, req.query.limite) })));
     app.get('/agenda/gestao/usuarios', requireAuth, responder((req) => { soAdmin(req); return { usuarios: listarUsuarios() }; }));
     app.post('/agenda/gestao/usuarios', requireAuth, responder((req) => { soAdmin(req); return { usuario: salvarUsuario(req.body || {}, req.atendente) }; }));
+    app.get('/agenda/gestao/config', requireAuth, responder((req) => { soAdmin(req); return lerConfig(); }));
+    app.post('/agenda/gestao/config', requireAuth, responder((req) => { soAdmin(req); return salvarConfig(req.body || {}, req.atendente); }));
   }
 
   return {
     CFG, ErroAgenda, registrar, historico, listarUsuarios, salvarUsuario, login, verificarToken,
     listarVagas, abrirVagas, removerVaga, removerHorarioComClientes, desmarcarProfissional, textoLista, enviarLista,
     agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
+    lerConfig, salvarConfig, preencherModelo, avisarProfissionalAgendado, textoAgendado, destinatariosDaVaga, MODELO_PADRAO,
   };
 }
 
