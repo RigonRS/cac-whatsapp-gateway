@@ -77,8 +77,11 @@ const agenda = criarAgenda({
     io.emit('message', enviado);
   },
   aoMudar: (d) => io.emit('agenda', d),
+  // V6.21: celular do cliente para o lembrete de 1 dia antes
+  buscarClientes: () => graph.getClientes(),
 });
 agenda.montarRotas(app, { requireAuth, express, pastaPublica: path.join(__dirname, 'public', 'agenda') });
+agenda.iniciarLembretes();
 
 // ============================================================
 // ASSISTENTE (IA local) — leitura de dados protegida por token compartilhado.
@@ -436,6 +439,8 @@ wa.initWA({
   onMessage: (registro) => {
     db.registrarMensagem(registro);
     io.emit('message', registro);
+    // V6.21: resposta do cliente ao lembrete da avaliação (SIM / NÃO)
+    try { agenda.aoReceberMensagem(registro); } catch (e) { console.error('[agenda] resposta ao lembrete:', e.message); }
     // Se a mensagem foi enviada por nós (de outro aparelho), a conversa foi lida -> sincroniza
     if (registro.fromMe) { db.marcarLido(registro.jid); io.emit('read', { jid: registro.jid }); }
   },

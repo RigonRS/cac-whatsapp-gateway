@@ -80,6 +80,9 @@ function criarAgenda(deps) {
   const aoMudar = deps.aoMudar || (() => {});              // avisa o Gestão (socket)
   const agora = deps.agora || (() => Date.now());
   const dataDir = deps.dataDir || path.join(__dirname, 'data');
+  // V6.21: cadastro de clientes do Gestão (para o celular do lembrete) e pausa entre um lembrete e outro
+  const buscarClientes = deps.buscarClientes || (async () => []);
+  const pausaEnvioMs = deps.pausaEnvioMs != null ? deps.pausaEnvioMs : 4000;
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS agenda_usuarios (
@@ -111,6 +114,13 @@ function criarAgenda(deps) {
     if (!cols.includes('celular')) db.exec(`ALTER TABLE agenda_usuarios ADD COLUMN celular TEXT`);
   } catch (e) { console.error('[agenda] coluna celular:', e.message); }
   db.exec(`CREATE TABLE IF NOT EXISTS agenda_config (chave TEXT PRIMARY KEY, valor TEXT, alterado_em INTEGER, alterado_por TEXT)`);
+  // V6.21: lembrete 1 dia antes (enviado ao cliente) e a resposta dele (confirmado / não vai)
+  try {
+    const cols = db.prepare(`PRAGMA table_info(agenda_agendamentos)`).all().map(c => c.name);
+    [['lembrete_em', 'INTEGER'], ['lembrete_fone', 'TEXT'], ['lembrete_jid', 'TEXT'], ['lembrete_erro', 'TEXT'], ['lembrete_tentativas', 'INTEGER DEFAULT 0'],
+     ['confirmacao', 'TEXT'], ['confirmacao_em', 'INTEGER'], ['confirmacao_texto', 'TEXT']]
+      .forEach(([c, tipo]) => { if (!cols.includes(c)) db.exec(`ALTER TABLE agenda_agendamentos ADD COLUMN ${c} ${tipo}`); });
+  } catch (e) { console.error('[agenda] colunas do lembrete:', e.message); }
 
   // ---- Segredo das sessões ----
   let segredo = process.env.AGENDA_SECRET || '';
@@ -257,6 +267,8 @@ function criarAgenda(deps) {
       finalidade: a.finalidade, armas: a.armas ? JSON.parse(a.armas) : [],
       agendadoPor: a.agendado_por, agendadoEm: a.agendado_em, status: a.status, motivo: a.motivo,
       alteradoPor: a.alterado_por, alteradoEm: a.alterado_em,
+      lembreteEm: a.lembrete_em || null, lembreteErro: a.lembrete_erro || null, lembreteTentativas: a.lembrete_tentativas || 0,
+      confirmacao: a.confirmacao || null, confirmacaoEm: a.confirmacao_em || null, confirmacaoTexto: a.confirmacao_texto || null,
     };
     if (v) { out.papel = v.papel; out.data = v.data; out.hora = v.hora; }
     if ((v && v.papel) === 'instrutor') out.situacaoPsi = situacaoPsi(a);
@@ -445,7 +457,7 @@ function criarAgenda(deps) {
     catch (e) { throw new Error('número não encontrado no WhatsApp (' + e.message + ')'); }
     const enviado = await wa.sendText(jid, texto);
     try { aoEnviarWhats(enviado); } catch (e) {}
-    return enviado;
+    return { ...(enviado || {}), jid: (enviado && enviado.jid) || jid };
   }
   const soDigitos = (v) => String(v || '').replace(/\D/g, '');
   // V6.16: a lista vai para o celular cadastrado no acesso de quem pediu (se não tiver, o número padrão)
@@ -515,8 +527,44 @@ function criarAgenda(deps) {
       'P&R Despachante Bélico.',
     ].join('\n'),
   };
-  const MODELOS = ['psicologa', 'instrutor', 'cliente_psicologa', 'cliente_instrutor'];
-  const papelDoModelo = (k) => String(k).replace(/^cliente_/, '');
+  // V6.21: lembrete enviado ao cliente 1 dia antes (pede confirmação: SIM / NÃO)
+  MODELO_PADRAO.lembrete_psicologa = [
+    '🔔 *LEMBRETE — AVALIAÇÃO PSICOLÓGICA*',
+    '',
+    'Olá, {primeiro_nome}! Passando para lembrar da sua avaliação psicológica *amanhã*:',
+    '',
+    '📅 *{data}* ({dia_semana}) às *{hora}*',
+    '👤 Psicóloga: {profissional}',
+    '',
+    'Por favor, *confirme sua presença* respondendo *SIM*.',
+    'Se não puder comparecer, responda *NÃO* para remarcarmos.',
+    '',
+    'P&R Despachante Bélico.',
+  ].join('\n');
+  MODELO_PADRAO.lembrete_instrutor = [
+    '🔔 *LEMBRETE — TESTE DE TIRO*',
+    '',
+    'Olá, {primeiro_nome}! Passando para lembrar do seu teste de tiro *amanhã*:',
+    '',
+    '📅 *{data}* ({dia_semana}) às *{hora}*',
+    '👤 Instrutor: {profissional}',
+    'Armas: {armas}',
+    '',
+    'Por favor, *confirme sua presença* respondendo *SIM*.',
+    'Se não puder comparecer, responda *NÃO* para remarcarmos.',
+    '',
+    'P&R Despachante Bélico.',
+  ].join('\n');
+  const MODELOS = ['psicologa', 'instrutor', 'cliente_psicologa', 'cliente_instrutor', 'lembrete_psicologa', 'lembrete_instrutor'];
+  const papelDoModelo = (k) => String(k).replace(/^(cliente|lembrete)_/, '');
+  const LEMBRETE_PADRAO = { ativo: true, hora: '09:00' };
+  const LEMBRETE_ATE = '20:00';         // depois disso não tenta mais no dia
+  const LEMBRETE_MAX_TENTATIVAS = 3;
+  function lerConfigLembrete() {
+    const g = (k) => (db.prepare(`SELECT valor FROM agenda_config WHERE chave = ?`).get(k) || {}).valor;
+    const ativo = g('lembrete_ativo'), hora = g('lembrete_hora');
+    return { ativo: ativo == null ? LEMBRETE_PADRAO.ativo : ativo === '1', hora: /^\d{2}:\d{2}$/.test(hora || '') ? hora : LEMBRETE_PADRAO.hora };
+  }
   const VARIAVEIS_MODELO = [
     { chave: 'profissional', desc: 'nome da psicóloga/instrutor (do acesso)' },
     { chave: 'data', desc: 'data da vaga (DD/MM/AAAA)' },
@@ -540,7 +588,7 @@ function criarAgenda(deps) {
       modelos[p] = (r && r.valor) || MODELO_PADRAO[p];
       alterados[p] = r && r.valor ? { em: r.alterado_em, por: r.alterado_por } : null;
     });
-    return { modelos, padroes: MODELO_PADRAO, variaveis: VARIAVEIS_MODELO, alterados };
+    return { modelos, padroes: MODELO_PADRAO, variaveis: VARIAVEIS_MODELO, alterados, lembrete: lerConfigLembrete() };
   }
   function salvarConfig(dados, quem) {
     const modelos = (dados && dados.modelos) || {};
@@ -554,8 +602,26 @@ function criarAgenda(deps) {
       if (!txt || txt === MODELO_PADRAO[p]) db.prepare(`DELETE FROM agenda_config WHERE chave = ?`).run(chaveModelo(p));
       else db.prepare(`INSERT INTO agenda_config (chave, valor, alterado_em, alterado_por) VALUES (?, ?, ?, ?)
         ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, alterado_em = excluded.alterado_em, alterado_por = excluded.alterado_por`).run(chaveModelo(p), txt, t, quem || null);
-      if ((txt || MODELO_PADRAO[p]) !== anterior) registrar(papelDoModelo(p), quem, 'gestao', p.startsWith('cliente_') ? 'Modelo da mensagem ao cliente alterado' : 'Modelo da mensagem de agendamento alterado', { padrao: !txt || txt === MODELO_PADRAO[p] });
+      if ((txt || MODELO_PADRAO[p]) !== anterior) registrar(papelDoModelo(p), quem, 'gestao',
+        p.startsWith('lembrete_') ? 'Modelo do lembrete ao cliente alterado' : (p.startsWith('cliente_') ? 'Modelo da mensagem ao cliente alterado' : 'Modelo da mensagem de agendamento alterado'),
+        { padrao: !txt || txt === MODELO_PADRAO[p] });
     });
+    // V6.21: liga/desliga e horário do lembrete
+    const lem = dados && dados.lembrete;
+    if (lem && typeof lem === 'object') {
+      const antes = lerConfigLembrete();
+      const ativo = lem.ativo === undefined ? antes.ativo : !!lem.ativo;
+      const hora = lem.hora === undefined ? antes.hora : String(lem.hora || '').trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hora)) throw new ErroAgenda('Horário do lembrete inválido (use HH:MM).');
+      if (hora >= LEMBRETE_ATE) throw new ErroAgenda(`O lembrete precisa ser enviado antes das ${LEMBRETE_ATE}.`);
+      const up = db.prepare(`INSERT INTO agenda_config (chave, valor, alterado_em, alterado_por) VALUES (?, ?, ?, ?)
+        ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, alterado_em = excluded.alterado_em, alterado_por = excluded.alterado_por`);
+      up.run('lembrete_ativo', ativo ? '1' : '0', t, quem || null);
+      up.run('lembrete_hora', hora, t, quem || null);
+      if (ativo !== antes.ativo || hora !== antes.hora) {
+        PAPEIS.forEach(pp => registrar(pp, quem, 'gestao', 'Configuração do lembrete alterada', { ativo, hora }));
+      }
+    }
     return lerConfig();
   }
   function preencherModelo(modelo, vars) {
@@ -638,6 +704,101 @@ function criarAgenda(deps) {
     }
     registrar(v.papel, quem, 'gestao', 'Aviso de agendamento enviado ao cliente', { cliente: a.nome, celular: fone, data: v.data, hora: v.hora });
     return { ok: true, para: fone, texto };
+  }
+
+  // ---- V6.21: LEMBRETE ao cliente 1 dia antes (horário configurável, padrão 09:00) ----
+  function textoLembrete(a, v) {
+    const ag = { nome: a.nome, cpf: a.cpf, cr: a.cr, finalidade: a.finalidade, armas: a.armas ? JSON.parse(a.armas) : [] };
+    if (v.papel === 'instrutor') { try { ag.situacaoPsi = situacaoPsi(a); } catch (e) {} }
+    return preencherModelo(lerConfig().modelos['lembrete_' + v.papel], varsAgendamento(ag, v, nomeProfissionalDaVaga(v), a.agendado_por));
+  }
+  const esperar = (ms) => new Promise(r => setTimeout(r, ms));
+  let _lembretesRodando = false;
+  // Envia os lembretes dos agendamentos de AMANHÃ que ainda não receberam (até 3 tentativas por agendamento).
+  // Roda de minuto em minuto a partir do horário configurado (até as 20:00), então se o WhatsApp
+  // estiver fora às 09:00, tenta de novo assim que voltar.
+  async function executarLembretes(opts) {
+    opts = opts || {};
+    if (_lembretesRodando) return { ocupado: true };
+    const cfg = lerConfigLembrete();
+    if (!cfg.ativo && !opts.forcar) return { inativo: true };
+    const t = agora(), hora = horaAgora(t);
+    if (!opts.forcar && (hora < cfg.hora || hora >= LEMBRETE_ATE)) return { foraDoHorario: true };
+    if (wa.getEstado && !(wa.getEstado() || {}).conectado) return { desconectado: true };
+    const amanha = somarDias(hojeISO(t), 1);
+    const pend = db.prepare(`SELECT a.* FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+      WHERE a.status = 'ativo' AND v.removida = 0 AND v.data = ? AND a.lembrete_em IS NULL AND COALESCE(a.lembrete_tentativas, 0) < ?
+      ORDER BY v.hora, a.id`).all(amanha, LEMBRETE_MAX_TENTATIVAS);
+    if (!pend.length) return { enviados: 0, falhas: 0 };
+    _lembretesRodando = true;
+    let enviados = 0, falhas = 0, primeiro = true;
+    try {
+      let clientes;
+      try { clientes = await buscarClientes(); }
+      catch (e) { clientes = null; console.error('[agenda] lembrete: ler clientes:', e.message); }
+      const falhou = (a, v, erro, definitivo) => {
+        db.prepare(`UPDATE agenda_agendamentos SET lembrete_erro = ?, lembrete_tentativas = ? WHERE id = ?`)
+          .run(erro, definitivo ? LEMBRETE_MAX_TENTATIVAS : (a.lembrete_tentativas || 0) + 1, a.id);
+        registrar(v.papel, 'Sistema', 'sistema', definitivo ? 'Lembrete não enviado ao cliente' : 'Falha ao enviar lembrete ao cliente', { cliente: a.nome, data: v.data, hora: v.hora, erro });
+        falhas++;
+      };
+      for (const a of pend) {
+        const v = getVaga(a.vaga_id);
+        if (!v) continue;
+        if (!Array.isArray(clientes)) { falhou(a, v, 'não foi possível ler o cadastro de clientes', false); continue; }
+        const c = clientes.find(x => String(x && x.id) === String(a.cliente_id));
+        const fone = soDigitos(c && c.Celular);
+        if (fone.length < 10 || fone.length > 13) { falhou(a, v, c ? 'cliente sem celular no cadastro' : 'cliente não encontrado no cadastro', true); continue; }
+        if (!primeiro && pausaEnvioMs) await esperar(pausaEnvioMs);
+        primeiro = false;
+        try {
+          const env = await comPrazo(enviarParaNumero(fone, textoLembrete(a, v)), 20000);
+          db.prepare(`UPDATE agenda_agendamentos SET lembrete_em = ?, lembrete_fone = ?, lembrete_jid = ?, lembrete_erro = NULL, lembrete_tentativas = ? WHERE id = ?`)
+            .run(agora(), fone, (env && env.jid) || null, (a.lembrete_tentativas || 0) + 1, a.id);
+          registrar(v.papel, 'Sistema', 'sistema', 'Lembrete enviado ao cliente', { cliente: a.nome, celular: fone, data: v.data, hora: v.hora });
+          enviados++;
+        } catch (e) { falhou(a, v, e.message, false); }
+      }
+    } finally { _lembretesRodando = false; }
+    if (enviados || falhas) aoMudar({ tipo: 'lembretes', enviados, falhas });
+    return { enviados, falhas };
+  }
+  let _timerLembretes = null;
+  function iniciarLembretes() {
+    if (_timerLembretes) return;
+    _timerLembretes = setInterval(() => { executarLembretes().catch(e => console.error('[agenda] lembretes:', e.message)); }, 60000);
+  }
+
+  // Resposta do cliente ao lembrete: "SIM" confirma; "NÃO" (ou desmarcar/cancelar/remarcar) avisa a equipe.
+  const semAcento = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  function interpretarResposta(texto) {
+    const s = semAcento(texto).replace(/[*_~]/g, '').trim().replace(/^[^a-z0-9\u{1F44D}]+/u, '');
+    if (!s) return null;
+    if (/^(nao|n)\b/.test(s) || /\bnao (vou|irei|posso|poderei|consigo|conseguirei|vai dar|da)\b/.test(s) || /\b(desmarc|cancel|remarc|reagend)/.test(s)) return 'nao_vai';
+    if (/^(sim|s|ss|ok|okay|certo|combinado|confirm\w*|estarei|vou sim|pode confirmar|com certeza|claro)\b/.test(s) || /^\u{1F44D}/u.test(s)) return 'confirmado';
+    return null;
+  }
+  // Compara celulares ignorando o 55 e o 9 extra
+  const foneBase = (v) => { let d = soDigitos(v); if (d.length >= 12 && d.startsWith('55')) d = d.slice(2); if (d.length === 11 && d[2] === '9') d = d.slice(0, 2) + d.slice(3); return d; };
+  function aoReceberMensagem(reg) {
+    if (!reg || reg.fromMe || !reg.jid || String(reg.jid).endsWith('@g.us')) return null;
+    const resp = interpretarResposta(reg.body);
+    if (!resp) return null;
+    const fone = foneBase(reg.phone || (String(reg.jid).endsWith('@s.whatsapp.net') ? String(reg.jid).split('@')[0] : ''));
+    const pend = db.prepare(`SELECT a.*, v.papel AS v_papel, v.data AS v_data, v.hora AS v_hora FROM agenda_agendamentos a JOIN agenda_vagas v ON v.id = a.vaga_id
+      WHERE a.status = 'ativo' AND a.lembrete_em IS NOT NULL AND a.confirmacao IS NULL AND v.data >= ?`).all(hojeISO(agora()))
+      .filter(a => (a.lembrete_jid && a.lembrete_jid === reg.jid) || (fone.length >= 10 && foneBase(a.lembrete_fone) === fone));
+    if (!pend.length) return null;
+    const t = agora();
+    const txt = String(reg.body || '').slice(0, 300);
+    for (const a of pend) {
+      db.prepare(`UPDATE agenda_agendamentos SET confirmacao = ?, confirmacao_em = ?, confirmacao_texto = ? WHERE id = ?`).run(resp, t, txt, a.id);
+      registrar(a.v_papel, a.nome, 'cliente', resp === 'confirmado' ? 'Cliente confirmou presença' : 'Cliente avisou que não poderá comparecer',
+        { cliente: a.nome, data: a.v_data, hora: a.v_hora, resposta: txt });
+    }
+    aoMudar({ tipo: resp === 'confirmado' ? 'cliente_confirmou' : 'cliente_nao_vai',
+      agendamentos: pend.map(a => ({ id: a.id, nome: a.nome, papel: a.v_papel, data: a.v_data, hora: a.v_hora })) });
+    return resp;
   }
 
   // ---- Gestão ----
@@ -817,6 +978,7 @@ function criarAgenda(deps) {
     agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
     lerConfig, salvarConfig, preencherModelo, avisarProfissionalAgendado, textoAgendado, destinatariosDaVaga, MODELO_PADRAO,
     avisarCliente, textoCliente,
+    executarLembretes, iniciarLembretes, aoReceberMensagem, interpretarResposta, textoLembrete, lerConfigLembrete,
   };
 }
 
