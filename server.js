@@ -273,22 +273,34 @@ app.post('/presence/subscribe', requireAuth, async (req, res) => {
 });
 
 // ---- Operadores online (o Gestão avisa "estou aqui" a cada minuto) ----
-const ultimoSinalOperador = new Map(); // nome -> instante do último sinal
+// V6.24: o último sinal fica gravado no banco (não some quando o servidor reinicia
+// nem quando o operador fecha a aba). "saiu" só tira o "online", mantendo a data.
+db.conexao.exec(`CREATE TABLE IF NOT EXISTS operadores_sinal (
+  nome TEXT PRIMARY KEY, ultimo INTEGER, saiu INTEGER DEFAULT 0, ultimo_login INTEGER
+)`);
 const OPERADOR_ONLINE_MS = 150 * 1000;
+const sinalOperador = (nome) => db.conexao.prepare(`SELECT * FROM operadores_sinal WHERE nome = ?`).get(nome);
 app.post('/operadores/ping', requireAuth, (req, res) => {
-  ultimoSinalOperador.set(req.atendente, Date.now());
+  const agora = Date.now();
+  const ant = sinalOperador(req.atendente);
+  // novo login = não estava online (sem sinal recente ou tinha saído)
+  const novoLogin = !ant || ant.saiu || !ant.ultimo || agora - ant.ultimo >= OPERADOR_ONLINE_MS;
+  db.conexao.prepare(`INSERT INTO operadores_sinal (nome, ultimo, saiu, ultimo_login) VALUES (?, ?, 0, ?)
+    ON CONFLICT(nome) DO UPDATE SET ultimo = excluded.ultimo, saiu = 0, ultimo_login = CASE WHEN ? THEN excluded.ultimo ELSE COALESCE(ultimo_login, excluded.ultimo) END`)
+    .run(req.atendente, agora, agora, novoLogin ? 1 : 0);
   res.json({ ok: true });
 });
 app.post('/operadores/sair', requireAuth, (req, res) => {
-  ultimoSinalOperador.delete(req.atendente);
+  db.conexao.prepare(`UPDATE operadores_sinal SET saiu = 1, ultimo = ? WHERE nome = ?`).run(Date.now(), req.atendente);
   res.json({ ok: true });
 });
 app.get('/operadores', requireAuth, (req, res) => {
   if (!req.isAdmin) return res.status(403).json({ error: 'Apenas administradores.' });
   const agora = Date.now();
   const operadores = auth.NOMES_OPERADORES.map(nome => {
-    const ultimo = ultimoSinalOperador.get(nome) || null;
-    return { nome, online: !!ultimo && agora - ultimo < OPERADOR_ONLINE_MS, ultimo };
+    const r = sinalOperador(nome) || {};
+    const ultimo = r.ultimo || null;
+    return { nome, online: !!ultimo && !r.saiu && agora - ultimo < OPERADOR_ONLINE_MS, ultimo, ultimoLogin: r.ultimo_login || null };
   });
   res.json({ operadores });
 });
