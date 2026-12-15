@@ -33,9 +33,13 @@ function histArray(p) {
   try { const h = JSON.parse((p && p.HistoricoStatus) || '[]'); return Array.isArray(h) ? h : []; }
   catch (e) { return []; }
 }
+// V6.28: depois de um "Protocolo excluído" (admin no Gestão), só valem os registros feitos depois dele.
 function processoTemProtocolo(p) {
   if (p && p.NumeroProtocolo && String(p.NumeroProtocolo).trim()) return true;
-  return histArray(p).some(h => /Protocolo no Sistema/i.test((h && h.status) || ''));
+  const h = histArray(p);
+  let ini = 0;
+  h.forEach((e, i) => { if (/^Protocolo excluído/i.test((e && e.status) || '')) ini = i + 1; });
+  return h.slice(ini).some(e => /Protocolo no Sistema/i.test((e && e.status) || ''));
 }
 // Movimentação mais recente do histórico: maior data+hora; empate => a última na ordem.
 function ultimaMovimentacao(p) {
