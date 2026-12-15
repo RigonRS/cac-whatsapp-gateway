@@ -20,7 +20,7 @@ const CFG = {
   emoji: { psicologa: '🧠', instrutor: '🎯' },
   finalidades: ['Aquisição', 'Concessão de CR', 'Renovação de CRAF', 'Transferência'],
   armas: ['Carabina/Fuzil/Rifle', 'Espingarda', 'Pistola', 'Revólver'],
-  antecedenciaDias: 3,   // agendar com no mínimo 3 dias de antecedência, contando hoje (hoje = 1º dia)
+  antecedenciaDias: 4,   // V6.26: agendar com no mínimo 4 dias de antecedência, contando hoje (hoje = 1º dia)
   tokenHoras: 12,
   tentativas: 8, janelaTentativasMin: 15,
 };
@@ -460,6 +460,23 @@ function criarAgenda(deps) {
     return { ...(enviado || {}), jid: (enviado && enviado.jid) || jid };
   }
   const soDigitos = (v) => String(v || '').replace(/\D/g, '');
+  // V6.26: o Gestão manda ao cliente a lista de datas e horários livres (texto montado e conferido lá)
+  async function enviarVagasCliente(body, quem) {
+    const papel = String((body && body.papel) || '');
+    if (!['psicologa', 'instrutor'].includes(papel)) throw new ErroAgenda('Agenda inválida.');
+    const fone = soDigitos(body && body.telefone);
+    const texto = String((body && body.texto) || '').trim();
+    if (fone.length < 10) throw new ErroAgenda('Celular do cliente inválido.');
+    if (!texto) throw new ErroAgenda('Mensagem vazia.');
+    if (texto.length > 4000) throw new ErroAgenda('Mensagem muito longa.');
+    try { await comPrazo(enviarParaNumero(fone, texto), 20000); }
+    catch (e) {
+      registrar(papel, quem, 'gestao', 'Falha ao enviar horários livres ao cliente', { cliente: body.nome || '', celular: fone, erro: e.message });
+      throw new ErroAgenda('Não foi possível enviar o WhatsApp ao cliente: ' + e.message, 503);
+    }
+    registrar(papel, quem, 'gestao', 'Horários livres enviados ao cliente', { cliente: body.nome || '', clienteId: body.clienteId || null, celular: fone });
+    return { ok: true, para: fone };
+  }
   // V6.16: a lista vai para o celular cadastrado no acesso de quem pediu (se não tiver, o número padrão)
   async function enviarLista(papel, quem, usuarioLogin) {
     const texto = textoLista(papel, quem);
@@ -960,6 +977,7 @@ function criarAgenda(deps) {
       catch (e) { ag.avisoProfissional = { enviados: [], falhas: [{ erro: e.message }] }; }
       return { agendamento: ag };
     }));
+    app.post('/agenda/gestao/enviar-vagas-cliente', requireAuth, responder((req) => enviarVagasCliente(req.body || {}, req.atendente)));
     app.post('/agenda/gestao/agendamentos/:id/avisar-cliente', requireAuth, responder((req) =>
       avisarCliente(req.params.id, (req.body || {}).telefone, req.atendente, { previa: !!(req.body || {}).previa })));
     app.get('/agenda/gestao/agendamentos', requireAuth, responder((req) => ({ agendamentos: listarAgendamentos(String(req.query.periodo || 'proximos')) })));
@@ -977,7 +995,7 @@ function criarAgenda(deps) {
     listarVagas, abrirVagas, removerVaga, removerHorarioComClientes, desmarcarProfissional, textoLista, enviarLista,
     agendar, desmarcarEquipe, listarAgendamentos, agendamentosCliente, situacaoPsi, montarRotas,
     lerConfig, salvarConfig, preencherModelo, avisarProfissionalAgendado, textoAgendado, destinatariosDaVaga, MODELO_PADRAO,
-    avisarCliente, textoCliente,
+    avisarCliente, textoCliente, enviarVagasCliente,
     executarLembretes, iniciarLembretes, aoReceberMensagem, interpretarResposta, textoLembrete, lerConfigLembrete,
   };
 }
