@@ -1,0 +1,232 @@
+{
+ "Aquisição de Arma SIGMA": [
+  "Teste de Tiro",
+  "Certidão Justiça Federal",
+  "Anexo C",
+  "Doc. Identificação",
+  "Avaliação Psicológica",
+  "Comprovante de Residência",
+  "Comprovante de Ocupação Lícita",
+  "Declaração de Filiação",
+  "Certidão Justiça Estadual",
+  "Declaração de Segurança do Acervo",
+  "CTF + SIMAF",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral"
+ ],
+ "Aquisição de Arma PF": [
+  "Teste de Tiro",
+  "Certidão Justiça Federal",
+  "Anexo C",
+  "Doc. Identificação",
+  "Avaliação Psicológica",
+  "Comprovante de Residência",
+  "Comprovante de Ocupação Lícita",
+  "Declaração de Filiação",
+  "Certidão Justiça Estadual",
+  "DSA",
+  "CTF + SIMAF",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral"
+ ],
+ "Atualização de Documento de Identificação": [],
+ "Concessão/Renovação de CR": [
+  "Teste de Tiro",
+  "Certidão da Justiça Federal",
+  "Anexo C",
+  "Documento de Identificação Pessoal",
+  "Avaliação Psicológica",
+  "Comprovante de Residência",
+  "Comprovante de Ocupação",
+  "Declaração de Filiação",
+  "Comprovante de 2° Endereço",
+  "Certidão da Justiça Estadual",
+  "DSA",
+  "CTF + SIMAF",
+  "Certidão da Justiça Militar",
+  "Certidão da Justiça Eleitoral"
+ ],
+ "Guia de Tráfego": {
+  "Caça": [
+   "Declaração de Filiação",
+   "CTF + SIMAF"
+  ],
+  "Caça-Treinamento Tiro": [
+   "Documento de Identificação"
+  ],
+  "Tiro Esportivo": [
+   "Documento de Identificação"
+  ],
+  "Mudança de Local de Acervo": [
+   "Documento de Identificação"
+  ],
+  "Manutenção": [
+   "Documento de Identificação",
+   "Credenciamento do Armeiro"
+  ]
+ },
+ "Alteração de Endereço": [
+  "Comprovante de Residência",
+  "Declaração de Residência",
+  "Declaração de Segurança do Acervo"
+ ],
+ "Inclusão de Atividade": [
+  "Teste de Tiro",
+  "Certidão da Justiça Federal",
+  "Anexo C",
+  "Documento de Identificação Pessoal",
+  "Avaliação Psicológica",
+  "Comprovante de Residência",
+  "Comprovante de Ocupação",
+  "Declaração de Filiação",
+  "Comprovante de 2° Endereço",
+  "Certidão da Justiça Estadual",
+  "DSA",
+  "CTF + SIMAF",
+  "Certidão da Justiça Militar",
+  "Certidão da Justiça Eleitoral"
+ ],
+ "Exclusão de Atividade": [
+  "Documento de Identificação"
+ ],
+ "Mudança de Acervo": [
+  "Documento de Identificação",
+  "CRAF da arma",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Comprovante de Ocupação",
+  "Comprovante de Residência",
+  "Anexo C",
+  "DSA",
+  "CTF + SIMAF",
+  "Declaração de Habitualidade",
+  "Requerimento",
+  "Procuração",
+  "GRU R$50,00 REF 20324 (Estado do RS)"
+ ],
+ "Renovação de CRAF": [
+  "Certidão Negativa Justiça Federal",
+  "Certidão Negativa Justiça Estadual",
+  "Certidão Negativa Justiça Eleitoral",
+  "Certidão Negativa Justiça Militar",
+  "Comprovante de Ocupação",
+  "Comprovante de Residência 1° Endereço",
+  "Comprovante de Residência 2° Endereço",
+  "Teste de Tiro",
+  "Avaliação Psicológica",
+  "Anexo C",
+  "Declaração de Filiação",
+  "Declaração de Habitualidade"
+ ],
+ "Renovação de CRAF Sinarm": [
+  "Requerimento SINARM",
+  "Documento de Identificação",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Comprovante de Ocupação",
+  "Comprovante de Residência",
+  "Avaliação Psicológica",
+  "Teste de Tiro",
+  "Comprovante pagamento da taxa"
+ ],
+ "SIMAF Adicional": [],
+ "Segunda via de CRAF": [
+  "Documento de Identificação"
+ ],
+ "Transferência de Arma SIGMA x SINARM": [
+  "Requerimento PF SINARM",
+  "Documento de Identificação Comprador",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Certidão Polícia Civil",
+  "Comprovante de Ocupação Comprador",
+  "Comprovante de Residência Comprador",
+  "Avaliação Psicológica",
+  "Teste de Tiro",
+  "GRU emitida no Requerimento",
+  "Comprovante pgto GRU",
+  "Procuração"
+ ],
+ "Transferência de Arma SINARM x SINARM": [
+  "Requerimento PF SINARM",
+  "Documento de identificação do Comprador",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Certidão Polícia Civil",
+  "Comprovante de Ocupação do Comprador",
+  "Comprovante de Residência do Comprador",
+  "Avaliação Psicológica",
+  "Teste de Tiro",
+  "GRU emitida no Requerimento",
+  "Comprovante pgto GRU",
+  "Documento de identificação do Vendedor",
+  "Termo de Transferência",
+  "Procuração"
+ ],
+ "Transferência de Arma SIGMA x SIGMA": [
+  "Documento de Identificação do Vendedor",
+  "CR do Vendedor",
+  "CRAF",
+  "Comprovante de Residência do Vendedor",
+  "Documento de Identificação do Comprador",
+  "CR do Comprador",
+  "Comprovante de Residência do Comprador",
+  "Comprovante de Ocupação",
+  "Anexo C",
+  "DSA 1° Endereço",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Certidão Polícia Civil",
+  "Avaliação Psicológica",
+  "Teste de Tiro",
+  "CTF + SIMAF",
+  "Declaração de Habitualidade",
+  "Procuração",
+  "Requerimento",
+  "GRU R$88,00 REF 20371 (Estado do RS)",
+  "Autorização de Caça"
+ ],
+ "Transferência de Arma SINARM x SIGMA": [
+  "Documento de Identificação do Vendedor",
+  "CR do Vendedor",
+  "CRAF",
+  "Comprovante de Residência do Vendedor",
+  "Documento de Identificação do Comprador",
+  "CR do Comprador",
+  "Comprovante de Residência do Comprador",
+  "Comprovante de Ocupação",
+  "Anexo C",
+  "DSA 1° Endereço",
+  "Certidão Justiça Federal",
+  "Certidão Justiça Estadual",
+  "Certidão Justiça Militar",
+  "Certidão Justiça Eleitoral",
+  "Certidão Polícia Civil",
+  "Avaliação Psicológica",
+  "Teste de Tiro",
+  "CTF + SIMAF",
+  "Declaração de Habitualidade",
+  "Procuração",
+  "Requerimento",
+  "GRU R$88,00 REF 20371 (Estado do RS)"
+ ],
+ "Cancelamento de CR": [
+  "Documento de identificação"
+ ],
+ "Registrar arma de fogo": [
+  "Nota Fiscal da Arma"
+ ],
+ "Apostilamento de arma PF": [
+  "Nota Fiscal da Arma"
+ ]
+}

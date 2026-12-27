@@ -77,6 +77,45 @@ function abrirBanco(caminho) {
       quantidade REAL NOT NULL DEFAULT 0,
       PRIMARY KEY (mes, servico)
     );
+    CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT);
+    -- Documentos: o que já foi lido (pelo conteúdo do arquivo, para não ler nem pagar duas vezes).
+    CREATE TABLE IF NOT EXISTS leituras (
+      hash TEXT PRIMARY KEY,
+      versao TEXT,
+      leitura TEXT,                      -- resultado do script
+      visao TEXT,                        -- resultado do Claude, quando precisou
+      ts INTEGER NOT NULL
+    );
+    -- Um registro por arquivo recebido do cliente.
+    CREATE TABLE IF NOT EXISTS docs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id TEXT NOT NULL UNIQUE,      -- arquivo original, em "Recebidos Whatsapp"
+      cliente_id TEXT NOT NULL,
+      nome TEXT, hash TEXT, tipo TEXT,
+      situacao TEXT NOT NULL,            -- organizado | duvida | ignorado | repetido | desfeito
+      motivo TEXT,
+      acao_id INTEGER,
+      ts INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_docs_cliente ON docs(cliente_id, situacao);
+    -- Cada organização feita, com tudo o que é preciso para desfazer.
+    CREATE TABLE IF NOT EXISTS acoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      usuario TEXT, cliente_id TEXT, cliente_nome TEXT,
+      situacao TEXT NOT NULL,            -- fazendo | feito | desfeito
+      passos TEXT NOT NULL,
+      ts INTEGER NOT NULL
+    );
+    -- Onde cada documento entrou. marcado = 0 em demanda/orçamento espera o processo ser aberto.
+    CREATE TABLE IF NOT EXISTS entregas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_id INTEGER, acao_id INTEGER, cliente_id TEXT,
+      nivel TEXT, alvo_id TEXT, tipo_processo TEXT,
+      item TEXT, tipo_doc TEXT,
+      pasta_id TEXT, arquivo_id TEXT,
+      marcado INTEGER DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_entregas_alvo ON entregas(nivel, alvo_id);
   `);
   return db;
 }

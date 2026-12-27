@@ -9,7 +9,7 @@ const path = require('path');
 
 const PRINCIPAIS = ['clientes', 'processos', 'documentos', 'armas', 'orcamentos', 'demandas'];
 const EXTRAS = ['movimentacoes', 'acessos_portal', 'config_extras', 'extras_avulsos', 'extras_pagos_mes',
-  'extras_ajustes', 'valores_padrao', 'taxas_padrao', 'tipos_processo_config', 'clubes'];
+  'extras_ajustes', 'valores_padrao', 'taxas_padrao', 'tipos_processo_config', 'clubes', 'checklists_config'];
 const TODOS = [...PRINCIPAIS, ...EXTRAS];
 const INTERVALO = 15000; // não pergunta ao OneDrive mais que uma vez a cada 15 segundos
 
@@ -80,7 +80,9 @@ function criarDados({ graph, pasta, agora = Date.now }) {
   }
 
   const lista = (nome) => (Array.isArray(memoria[nome]) ? memoria[nome] : []);
-  return { atualizar, lista, valor: (n) => memoria[n], versao: (n) => versoes[n], PASTA, idade: () => (ultima ? agora() - ultima : null) };
+  // Depois de uma gravação da própria Aria: a próxima consulta busca tudo de novo.
+  const esquecer = () => { if (ultima) ultima = 1; };
+  return { atualizar, esquecer, lista, valor: (n) => memoria[n], versao: (n) => versoes[n], PASTA, idade: () => (ultima ? agora() - ultima : null) };
 }
 
 module.exports = { criarDados, semSegredos, TODOS };

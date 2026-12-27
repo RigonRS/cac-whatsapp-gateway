@@ -12,7 +12,11 @@ const falar = (texto, tam = 7) => {
 };
 test('frases: separa sem quebrar valores, abreviações e datas', () => {
   assert.deepEqual(falar('São 28 processos com GRU pendente, no total de R$ 1.404,00. O Sr. João tem três. Quer a lista?'),
-    ['São 28 processos com GRU pendente, no total de R$ 1.404,00.', 'O Sr. João tem três.', 'Quer a lista?']);
+    ['São 28 processos com GRU pendente, no total de R$ 1.404,00.', 'O Sr. João tem três. Quer a lista?']);
+});
+test('frases: resposta longa vira poucos áudios, sem perder texto', () => {
+  const t = Array.from({ length: 12 }, (_, i) => `Esta é a frase número ${i + 1} da resposta.`).join(' ');
+  const r = falar(t); assert.equal(r.join(' '), t); assert.ok(r.length <= 5, `vieram ${r.length}`);
 });
 test('frases: o que vem depois de --- fica só na tela', () => {
   assert.deepEqual(falar('O **João** tem duas armas.\n---\n- Glock\n- Taurus', 1), ['O João tem duas armas.']);

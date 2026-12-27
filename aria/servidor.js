@@ -17,7 +17,12 @@ const { criarConsultas } = require('./consultas');
 const { criarNomes } = require('./nomes');
 const { criarVoz, criarFrases } = require('./voz');
 const { criarFerramentas } = require('./ferramentas');
-const { criarCerebro } = require('./cerebro');
+const { criarCerebro, ligarClaude } = require('./cerebro');
+const { criarLeitor } = require('./documentos/leitor');
+const { criarOlhar } = require('./documentos/olhar');
+const { criarGravador } = require('./documentos/gravar');
+const { criarDocumentos } = require('./documentos/documentos');
+const { criarAvisos } = require('./avisos');
 const { atalho, abrirPerfil } = require('./acoes-tela');
 
 const LIMITE_PEDIDO_MS = 3 * 60 * 1000;
@@ -55,15 +60,21 @@ function criarContexto({ dados, bancoWhats, agora = Date.now }) {
 
 function criarApp(op = {}) {
   const db = op.db || abrirBanco();
-  const dados = op.dados || criarDados({ graph: require('../graph') });
+  const graph = op.graph || require('../graph');
+  const dados = op.dados || criarDados({ graph });
   const consultas = op.consultas || criarConsultas({ pastaDados: dados.PASTA });
   const contexto = criarContexto({ dados, bancoWhats: op.bancoWhats || process.env.DB_PATH || path.join(__dirname, '..', 'data', 'cac-wa.db') });
   const nomes = criarNomes({ db, clientes: () => dados.lista('clientes'), contexto });
   const memoria = criarMemoria({ db });
   const gastos = criarGastos({ db, ...(op.gastos || {}) });
   const voz = op.voz || criarVoz({ db });
-  const ferramentas = criarFerramentas({ consultas, nomes, memoria });
-  const cerebro = criarCerebro({ db, gastos, ferramentas, memoria, cliente: op.cliente });
+  const claude = op.cliente || ligarClaude();
+  const leitor = op.leitor || criarLeitor({ db });
+  const gravador = criarGravador({ db, graph });
+  const documentos = criarDocumentos({ db, graph, dados, leitor, gravador, olhar: criarOlhar({ api: claude, gastos }) });
+  const avisos = op.avisos || criarAvisos();
+  const ferramentas = criarFerramentas({ consultas, nomes, memoria, documentos });
+  const cerebro = criarCerebro({ db, gastos, ferramentas, memoria, cliente: claude });
   const requireAuth = op.requireAuth || require('../auth').requireAuth;
 
   // Pedido que estava rodando quando o servidor caiu: marca como erro.
@@ -93,7 +104,7 @@ function criarApp(op = {}) {
     if (rodando.has(usuario)) return s.status(409).json({ error: 'Ainda estou terminando o pedido anterior.' });
     const id = crypto.randomUUID(), controle = new AbortController();
     rodando.set(usuario, { id, controle });
-    const prazo = setTimeout(() => controle.abort(new Error('prazo')), LIMITE_PEDIDO_MS);
+    let prazo = setTimeout(() => controle.abort(new Error('prazo')), LIMITE_PEDIDO_MS), demorado = false;
     db.prepare(`INSERT INTO pedidos (id, usuario, texto, situacao, ts) VALUES (?, ?, ?, 'rodando', ?)`).run(id, usuario, texto, Date.now());
 
     s.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
@@ -107,7 +118,8 @@ function criarApp(op = {}) {
     const frases = b.mudo ? null : criarFrases((t) => { if (aberto) { const v = voz.criar(t); if (v) avisar('fala', { id: v, texto: t }); } });
     let falado = '';
     const dizer = (t) => { falado += t; avisar('texto', { d: t }); if (frases) frases.texto(t); };
-    const ctx = { usuario, sinal: controle.signal, avisar: (ev, d) => (ev === 'texto' ? dizer(d.d) : avisar(ev, d)) };
+    const ctx = { usuario, pedidoId: id, sinal: controle.signal, demorado: (ms) => { demorado = true; clearTimeout(prazo); prazo = setTimeout(() => controle.abort(new Error('prazo')), ms); },
+      avisar: (ev, d) => (ev === 'texto' ? dizer(d.d) : avisar(ev, d)) };
 
     let situacao = 'pronto';
     try {
@@ -147,6 +159,8 @@ function criarApp(op = {}) {
       if (rodando.get(usuario) && rodando.get(usuario).id === id) rodando.delete(usuario);
       avisar('custo', gastos.resumo(id));
       avisar('fim', { situacao });
+      // Organização longa com a página fechada: o resumo vai para o grupo de informativos.
+      if (demorado && !aberto && situacao !== 'cancelado') avisos.mandar(usuario, falado.split(/\n\s*-{2,}\s*\n/)[0].trim()).catch((e) => console.warn('[aria] aviso no WhatsApp:', e.message));
       if (aberto) s.end();
     }
   });
@@ -155,6 +169,17 @@ function criarApp(op = {}) {
     const p = rodando.get(q.atendente);
     if (p) p.controle.abort(new Error('cancelado'));
     s.json({ ok: true, cancelado: !!p });
+  });
+  // Botão "Desfazer" embaixo do resultado (não usa o Claude).
+  r.post('/desfazer', async (q, s) => {
+    const acao = Number((q.body || {}).acao);
+    if (!Number.isInteger(acao) || acao < 1) return s.status(400).json({ error: 'Diga o que desfazer.' });
+    try {
+      const x = await documentos.desfazer(acao, q.atendente);
+      if (x.erro) return s.status(409).json({ error: x.erro });
+      cerebro.anotar(q.atendente, 'Desfaça a organização dos documentos.', `Desfiz a organização de ${x.cliente}: ${x.retirados} arquivo(s) retirado(s) e o checklist desmarcado.`);
+      s.json(x);
+    } catch (e) { console.warn('[aria] desfazer:', e.message); s.status(500).json({ error: 'Não consegui desfazer agora. Tente de novo em instantes.' }); }
   });
   r.post('/nova-conversa', (q, s) => { cerebro.novaConversa(q.atendente); s.json({ ok: true }); });
 
@@ -165,7 +190,7 @@ function criarApp(op = {}) {
     const c = db.prepare('SELECT id FROM conversas WHERE usuario = ? AND encerrada = 0 ORDER BY id DESC LIMIT 1').get(q.atendente);
     const hist = c ? db.prepare(`SELECT p.id, p.texto, p.resposta, p.situacao, p.ts, COALESCE((SELECT SUM(brl) FROM gastos g WHERE g.pedido_id = p.id), 0) AS custo
       FROM pedidos p WHERE p.usuario = ? AND p.ts >= (SELECT criada FROM conversas WHERE id = ?) - 5000 ORDER BY p.ts DESC LIMIT 12`).all(q.atendente, c.id).reverse() : [];
-    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, historico: hist, ocupado: rodando.has(q.atendente) });
+    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, ...(app.locals.disco >= 80 ? { disco: app.locals.disco } : {}), historico: hist, ocupado: rodando.has(q.atendente) });
   });
 
   // ---- Ouvir (Azure Speech) ----
@@ -196,7 +221,7 @@ function criarApp(op = {}) {
   r.use((q, s) => s.status(404).json({ error: 'Não existe.' }));
   app.use((e, q, s, next) => { if (s.headersSent) return next(e); s.status(e.status || 500).json({ error: e.status === 400 ? 'Pedido inválido.' : 'Erro no servidor da Aria.' }); });
 
-  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro };
+  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro, leitor, gravador, documentos };
 }
 
 if (require.main === module) {
@@ -204,7 +229,14 @@ if (require.main === module) {
   const porta = Number(process.env.ARIA_PORT) || 3100;
   a.app.listen(porta, () => console.log(`[aria] no ar na porta ${porta} · Claude ${a.cerebro.ligado ? 'ligado' : 'SEM CHAVE'} · voz ${a.voz.temAzure ? 'Azure' : 'edge-tts'} · limite R$ ${a.gastos.LIMITE}/mês`));
   a.dados.atualizar().then(() => a.consultas.consultar('tabela_de_valores', {})).then(() => console.log('[aria] dados carregados'))
-    .catch((e) => console.warn('[aria] dados ainda não carregados:', e.message));
+    .catch((e) => console.warn('[aria] dados ainda não carregados:', e.message))
+    .then(() => a.gravador.descobrirModo()).then((m) => console.log(`[aria] gravação com conferência: ${m}`)).catch((e) => console.warn('[aria] teste de gravação:', e.message));
+  // Tarefas de fundo: só script, nunca o Claude.
+  const DADOS = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+  a.leitor.adiantar({ bancoWhats: process.env.DB_PATH || path.join(DADOS, 'cac-wa.db'), pastaMidia: path.join(DADOS, 'media') });
+  setInterval(() => a.documentos.acompanhar().then((n) => { if (n) console.log(`[aria] ${n} documento(s) marcados em processos abertos depois`); }).catch((e) => console.warn('[aria] acompanhar:', e.message)), 5 * 60000);
+  const disco = () => fs.promises.statfs(DADOS).then((d) => { const p = Math.round(100 - d.bavail / d.blocks * 100); if (p >= 80) console.warn(`[aria] ATENÇÃO: disco do servidor ${p}% cheio`); a.app.locals.disco = p; }).catch(() => {});
+  disco(); setInterval(disco, 6 * 3600000);
 }
 
 module.exports = { criarApp };

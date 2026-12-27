@@ -56,7 +56,14 @@ function criarMidia({ dataDir, agora = () => Date.now() }) {
     next();
   }
 
-  return { assinarUrl, assinarMensagem, conferir };
+  // Pedido vindo da Aria (outro contêiner, mesmo segredo): vale por 1 minuto. Ver aria/avisos.js.
+  function conferirInterno(corpo, assinatura) {
+    if (!corpo || typeof corpo.texto !== 'string' || Math.abs(agora() - Number(corpo.ts)) > 60000) return false;
+    const esperado = Buffer.from(crypto.createHmac('sha256', segredo).update(JSON.stringify(['aviso', corpo.ts, corpo.texto])).digest('hex')), veio = Buffer.from(String(assinatura || ''));
+    return veio.length === esperado.length && crypto.timingSafeEqual(veio, esperado);
+  }
+
+  return { assinarUrl, assinarMensagem, conferir, conferirInterno };
 }
 
 module.exports = { criarMidia };

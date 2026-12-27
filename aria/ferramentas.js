@@ -1,8 +1,9 @@
 // ============================================================
-// ARIA — ferramentas que o Claude pode usar. Nesta etapa: consultar, lembrar e abrir telas.
+// ARIA — ferramentas que o Claude pode usar: consultar, lembrar, abrir telas e organizar documentos.
 // Tudo o que ele recebe daqui já vem calculado; ele não soma nem conta nada.
 // A lista é fixa e na mesma ordem: assim ela fica no cache e quase não custa.
 // ============================================================
+const { TIPOS } = require('./documentos/regras');
 const { ACOES, PAGINAS, abrirPagina, abrirPerfil, noPerfil } = require('./acoes-tela');
 
 const CLIENTE = { type: 'string', description: 'Nome como foi dito (pode estar mal escrito), CPF, ou "id:NN" quando já souber o id.' };
@@ -60,6 +61,18 @@ const DEFINICOES = [
   { name: 'lembrar_regra', description: 'Guarda para sempre uma regra ou preferência. Use só quando o usuário pedir para lembrar ou confirmar que vale sempre.',
     input_schema: obj({ regra: txt('A regra, em uma frase clara'), cliente: { ...CLIENTE, description: 'Só se a regra vale para um cliente específico.' } }, ['regra']) },
   { name: 'esquecer_regra', description: 'Apaga uma regra guardada, pelo número dela.', input_schema: obj({ numero: { type: 'integer' } }, ['numero']) },
+  { name: 'organizar_documentos', description: 'Confere o que o cliente mandou pelo WhatsApp e organiza: identifica, vê de quem é, validade e assinatura, guarda com o nome certo na pasta do processo e marca o checklist. O que tiver problema volta em "duvidas" e não é guardado. Pode levar alguns minutos.',
+    input_schema: obj({ cliente: CLIENTE, so_conferir: { type: 'boolean', description: 'true = só mostra o que faria, sem guardar nem marcar nada. Use quando pedirem para ver, conferir ou testar.' },
+      dias: { type: 'integer', description: 'Só se pedirem documentos mais antigos. Padrão: últimos 30 dias.' },
+      pasta: txt('Só depois de perguntar: nome da pasta escolhida, ou "criar" se autorizaram criar.') }, ['cliente']) },
+  { name: 'decidir_documento', description: 'Resolve uma dúvida de organizar_documentos, depois que o usuário respondeu. Informe só o que ele disse.',
+    input_schema: obj({ documento: { type: 'integer', description: 'Número que veio na dúvida' }, ignorar: { type: 'boolean', description: 'true = não usar esse arquivo' },
+      tipo: txt('Que documento é, se o usuário disse', { enum: Object.keys(TIPOS) }),
+      destino: txt('Processo escolhido: o "destino" que veio nas opções, o número da demanda (D066) ou o tipo do processo'),
+      item: txt('Nome do item do checklist, como veio nas opções'),
+      emissao: txt('Data de emissão informada pelo usuário, AAAA-MM-DD'), validade: txt('Data de validade informada pelo usuário, AAAA-MM-DD'),
+      mesmo_assim: { type: 'boolean', description: 'true só se o usuário, sabendo do problema, mandou usar assim mesmo.' } }, ['documento']) },
+  { name: 'desfazer_organizacao', description: 'Desfaz a última organização de documentos feita por este usuário: tira as cópias das pastas e desmarca o checklist. Só quando ele pedir.', input_schema: obj({}) },
 ];
 
 // O que aparece na tela enquanto a ferramenta roda.
@@ -70,6 +83,7 @@ const ANDAMENTO = {
   relatorio_movimentacoes: 'Vendo as movimentações', relatorio_acessos_portal: 'Vendo os acessos do portal', tabela_de_valores: 'Consultando os valores',
   simular_orcamento: 'Calculando o orçamento', clubes_de_tiro: 'Vendo os clubes', consultar_legislacao: 'Procurando na legislação',
   abrir_na_tela: 'Abrindo na tela', lembrar_regra: 'Guardando na memória', esquecer_regra: 'Apagando da memória',
+  organizar_documentos: 'Abrindo a pasta do cliente', decidir_documento: 'Conferindo o documento', desfazer_organizacao: 'Desfazendo',
 };
 
 // ---- Confere os campos antes de rodar (o modelo pode errar o formato) ----
@@ -111,7 +125,9 @@ function enxugar(r, teto = TETO) {
   return s.length > teto ? s.slice(0, teto) + '… (cortado)' : s;
 }
 
-function criarFerramentas({ consultas, nomes, memoria }) {
+const LIMITE_ORGANIZAR_MS = 12 * 60 * 1000;
+
+function criarFerramentas({ consultas, nomes, memoria, documentos }) {
   // Devolve { ok } com o cliente, ou { resposta } quando não dá para ter certeza.
   function achar(texto, ctx) {
     const r = nomes.resolver(texto);
@@ -155,6 +171,17 @@ function criarFerramentas({ consultas, nomes, memoria }) {
       return { guardado: r.texto, numero: r.id, cliente: c ? c.Title : undefined };
     }
     if (nome === 'esquecer_regra') return memoria.apagar(a.numero) ? { apagada: a.numero } : { erro: 'Não existe regra com esse número.' };
+    if (nome === 'organizar_documentos') {
+      const { c, resposta } = achar(a.cliente, ctx); if (!c) return resposta;
+      ctx.demorado(LIMITE_ORGANIZAR_MS);
+      const regras = memoria.doCliente(c.id);
+      return { ...(regras.length ? { regras_guardadas_deste_cliente: regras } : {}), ...await documentos.organizar(c, { soConferir: a.so_conferir, dias: a.dias > 0 ? a.dias : undefined, pasta: a.pasta }, ctx) };
+    }
+    if (nome === 'decidir_documento') {
+      ctx.demorado(LIMITE_ORGANIZAR_MS);
+      return documentos.decidir(a.documento, { ignorar: a.ignorar, tipo: a.tipo, destino: a.destino, item: a.item, emissao: a.emissao, validade: a.validade, mesmoAssim: a.mesmo_assim }, nomes.porId, ctx);
+    }
+    if (nome === 'desfazer_organizacao') return documentos.desfazer(null, ctx.usuario);
     const args = { ...a };
     if (args.cliente) {
       const { c, resposta } = achar(args.cliente, ctx); if (!c) return resposta;

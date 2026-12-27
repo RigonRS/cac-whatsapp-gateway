@@ -123,7 +123,8 @@ async function salvarArquivoCliente(title, filename, buffer, subpasta) {
   const t = await getMsToken();
   const siteId = await getDocsSiteId();
   const fullPath = `${DOCS_PATH}/${title}/${SUBPASTA_RECEBIDOS}/${subpasta ? subpasta + '/' : ''}${filename}`;
-  const url = `${GRAPH}/sites/${siteId}/drive/root:/${encPath(fullPath)}:/content`;
+  // "rename": dois arquivos diferentes com o mesmo nome (ex.: "documento.pdf") ficam os dois na pasta.
+  const url = `${GRAPH}/sites/${siteId}/drive/root:/${encPath(fullPath)}:/content?@microsoft.graph.conflictBehavior=rename`;
   const res = await fetch(url, {
     method: 'PUT',
     headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/octet-stream' },
@@ -296,4 +297,92 @@ async function lerDadosInterno(nome) {
   return readJson(`${DATA_FOLDER}/${nome}.json`);
 }
 
-module.exports = { listarDadosInterno, lerDadosInterno, getVinculosWhatsApp, listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
+// ---- Pastas de documentos (aria/documentos). Sempre pelo id do item, nunca por caminho digitado. ----
+async function pedir(url, opt = {}, aceita = []) {
+  for (let tent = 1; ; tent++) {
+    const t = await getMsToken();
+    const res = await fetch(url.startsWith('http') ? url : GRAPH + url, { ...opt, headers: { Authorization: `Bearer ${t}`, ...(opt.headers || {}) }, signal: AbortSignal.timeout(60000) });
+    if (res.ok || aceita.includes(res.status)) return res;
+    if ((res.status === 429 || res.status >= 500) && tent < 4) { await new Promise((r) => setTimeout(r, Math.min(10000, (Number(res.headers.get('Retry-After')) || tent) * 1000))); continue; }
+    throw Object.assign(new Error(`OneDrive: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`), { status: res.status });
+  }
+}
+const CAMPOS_ITEM = 'id,name,size,eTag,cTag,webUrl,createdDateTime,lastModifiedDateTime,file,folder,parentReference';
+const noSite = async (resto) => `/sites/${await getDocsSiteId()}/drive/${resto}`;
+async function pastaPorCaminho(caminho) {
+  const r = await pedir(await noSite(`root:/${encPath(caminho)}?$select=${CAMPOS_ITEM}`), {}, [404]);
+  return r.status === 404 ? null : r.json();
+}
+// Pasta mãe do cliente (nome exato do cadastro, nas duas formas de escrever acento).
+async function pastaMaeCliente(title) {
+  const nome = String(title || '').trim(); if (!nome) return null;
+  for (const n of [...new Set([nome, nome.normalize('NFC'), nome.normalize('NFD')])]) { const p = await pastaPorCaminho(`${DOCS_PATH}/${n}`); if (p && p.folder) return p; }
+  return null;
+}
+async function listarFilhos(itemId) {
+  let url = await noSite(`items/${encodeURIComponent(itemId)}/children?$select=${CAMPOS_ITEM}&$top=999`);
+  const out = [];
+  while (url) { const j = await (await pedir(url)).json(); out.push(...(j.value || [])); url = j['@odata.nextLink'] || null; }
+  return out;
+}
+async function listarPastasClientes() {
+  const raiz = await pastaPorCaminho(DOCS_PATH); if (!raiz) throw new Error('Pasta dos clientes não encontrada.');
+  return (await listarFilhos(raiz.id)).filter((i) => i.folder);
+}
+async function criarPastaEm(paiId, nome) {
+  const r = await pedir(await noSite(`items/${encodeURIComponent(paiId)}/children`), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: nome, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) }, [409]);
+  if (r.status !== 409) return { ...(await r.json()), criada: true };
+  const ja = (await listarFilhos(paiId)).find((i) => i.folder && i.name.toLowerCase() === nome.toLowerCase());
+  if (!ja) throw new Error(`Não consegui criar a pasta "${nome}".`);
+  return ja;
+}
+// null = já existe um arquivo com esse nome (nunca substitui)
+async function enviarParaPasta(pastaId, nome, buffer, tipo = 'application/pdf') {
+  const r = await pedir(await noSite(`items/${encodeURIComponent(pastaId)}:/${encodeURIComponent(nome)}:/content?@microsoft.graph.conflictBehavior=fail`),
+    { method: 'PUT', headers: { 'Content-Type': tipo }, body: buffer }, [409]);
+  return r.status === 409 ? null : r.json();
+}
+async function itemPorId(id) {
+  const r = await pedir(await noSite(`items/${encodeURIComponent(id)}?$select=${CAMPOS_ITEM}`), {}, [404]);
+  return r.status === 404 ? null : r.json();
+}
+// Vai para a Lixeira do SharePoint (dá para restaurar).
+async function mandarParaLixeira(id) { await pedir(await noSite(`items/${encodeURIComponent(id)}`), { method: 'DELETE' }, [404]); }
+
+// ---- Gravação com conferência de versão (aria/documentos/gravar.js) ----
+const doDados = (nome) => { if (!/^[a-z_]+$/.test(String(nome))) throw new Error('Nome de arquivo inválido.'); return `/users/${encodeURIComponent(UPN)}/drive/root:/${DATA_FOLDER}/${nome}.json`; };
+// A versão vem ANTES do conteúdo: se alguém gravar entre um e outro, a gravação é recusada e refeita.
+async function lerComVersao(nome) {
+  const r = await pedir(doDados(nome) + '?$select=id,eTag', {}, [404]);
+  if (r.status === 404) return { versao: null, dados: null };
+  const versao = (await r.json()).eTag;
+  return { versao, dados: await (await pedir(doDados(nome) + ':/content')).json() };
+}
+// Devolve a nova versão, ou null se outra pessoa gravou antes. modo: 'direto' ou 'sessao'.
+async function gravarSeIgual(nome, dados, versao, modo = 'direto') {
+  const corpo = Buffer.from(JSON.stringify(dados), 'utf8'), se = versao ? { 'If-Match': versao } : {};
+  if (modo === 'direto') {
+    const r = await pedir(doDados(nome) + ':/content', { method: 'PUT', headers: { 'Content-Type': 'application/json', ...se }, body: corpo }, [409, 412, 423]);
+    return r.ok ? (await r.json()).eTag : null;
+  }
+  const s = await pedir(doDados(nome) + ':/createUploadSession', { method: 'POST', headers: { 'Content-Type': 'application/json', ...se },
+    body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }) }, [409, 412, 423]);
+  if (!s.ok) return null;
+  const { uploadUrl } = await s.json();
+  const passo = 327680 * 30; let fim = null; // pedaços de ~9 MB (múltiplo exigido pela Microsoft)
+  for (let i = 0; i < corpo.length; i += passo) {
+    const p = corpo.subarray(i, i + passo);
+    const r = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${i}-${i + p.length - 1}/${corpo.length}` }, body: p, signal: AbortSignal.timeout(60000) });
+    if ([409, 412, 423].includes(r.status)) return null;
+    if (!r.ok) throw new Error(`gravar ${nome}: HTTP ${r.status}`);
+    if (r.status !== 202) fim = await r.json();
+  }
+  return fim && fim.eTag;
+}
+async function apagarTesteDados(nome) {
+  if (nome !== 'teste_aria') throw new Error('Só apago o meu arquivo de teste.');
+  await pedir(doDados(nome), { method: 'DELETE' }, [404]);
+}
+
+module.exports = { pastaMaeCliente, listarFilhos, listarPastasClientes, criarPastaEm, enviarParaPasta, itemPorId, mandarParaLixeira, lerComVersao, gravarSeIgual, apagarTesteDados, listarDadosInterno, lerDadosInterno, getVinculosWhatsApp, listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };

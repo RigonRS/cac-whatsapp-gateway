@@ -126,11 +126,20 @@ function criarVoz({ db, agora = Date.now, python = process.env.ARIA_PYTHON || 'p
 }
 
 // ---- Separa o texto em frases à medida que ele chega ----
+// Depois da primeira frase, junta as curtas: menos pedidos à Microsoft e menos pausas.
+const JUNTAR = 140;
 const ABREV = /(?:^|\s)(?:sr|sra|srs|dr|dra|art|arts|inc|n[º°o]|pág|pag|tel|av|cap)\.$/i;
 function criarFrases(aoFalar) {
-  let resto = '', primeira = true, calada = false;
+  let resto = '', primeira = true, calada = false, junto = '';
   const limpar = (t) => t.replace(/\*\*|__|`|^#+\s*/gm, '').replace(/^\s*[-•*]\s+/gm, '').replace(/\s+/g, ' ').trim();
-  const dizer = (t) => { const l = limpar(t); if (/[\p{L}\p{N}]/u.test(l)) { primeira = false; aoFalar(l); } };
+  const soltar = () => { if (junto) aoFalar(junto); junto = ''; };
+  const dizer = (t) => {
+    const l = limpar(t); if (!/[\p{L}\p{N}]/u.test(l)) return;
+    if (primeira) { primeira = false; aoFalar(l); return; }
+    if (junto && junto.length + l.length > 400) soltar();
+    junto += (junto ? (/[.!?…:,;]$/.test(junto) ? ' ' : '. ') : '') + l;
+    if (junto.length >= JUNTAR) soltar();
+  };
   function cortar() {
     const re = /[.!?…]+["')\]]*(?=\s)|\n+/g;
     let m;
@@ -149,11 +158,11 @@ function criarFrases(aoFalar) {
       resto += d;
       // Depois de "---" vem o detalhe que só aparece na tela.
       const s = resto.search(/(^|\n)\s*---/);
-      if (s >= 0) { const antes = resto.slice(0, s); resto = ''; calada = true; if (antes.trim()) dizer(antes); return; }
+      if (s >= 0) { const antes = resto.slice(0, s); resto = ''; calada = true; if (antes.trim()) dizer(antes); soltar(); return; }
       for (let c = cortar(); c > 0; c = cortar()) { const f = resto.slice(0, c); resto = resto.slice(c); dizer(f); }
     },
-    fim() { if (!calada && resto.trim() && !/^\s*-+\s*$/.test(resto)) dizer(resto); resto = ''; },
-    novaParte() { if (!calada && resto.trim()) dizer(resto); resto = ''; },
+    fim() { if (!calada && resto.trim() && !/^\s*-+\s*$/.test(resto)) dizer(resto); resto = ''; soltar(); },
+    novaParte() { if (!calada && resto.trim()) dizer(resto); resto = ''; soltar(); },
   };
 }
 

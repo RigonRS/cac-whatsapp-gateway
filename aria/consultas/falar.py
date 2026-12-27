@@ -13,6 +13,8 @@ import edge_tts
 
 VOZ = "pt-BR-FranciscaNeural"
 AO_MESMO_TEMPO = 3
+PRAZO_1 = 6   # segundos para chegar o primeiro som; passou disso, pede de novo
+PRAZO_N = 10  # segundos entre um pedaço e outro
 
 
 def mandar(obj):
@@ -23,17 +25,22 @@ def mandar(obj):
 async def falar(p, vaga):
     async with vaga:
         pid = p.get("id")
-        for tentativa in (1, 2):
+        for tentativa in (1, 2, 3):
             mandou = False
             try:
-                async for c in edge_tts.Communicate(p.get("texto") or "", VOZ).stream():
+                fluxo = edge_tts.Communicate(p.get("texto") or "", VOZ).stream()
+                while True:
+                    try:
+                        c = await asyncio.wait_for(fluxo.__anext__(), PRAZO_N if mandou else PRAZO_1)
+                    except StopAsyncIteration:
+                        break
                     if c.get("type") == "audio" and c.get("data"):
                         mandou = True
                         mandar({"id": pid, "a": base64.b64encode(c["data"]).decode("ascii")})
                 mandar({"id": pid, "fim": 1})
                 return
             except Exception as e:
-                if mandou or tentativa == 2:  # já tocou um pedaço: repetir duplicaria a fala
+                if mandou or tentativa == 3:  # já tocou um pedaço: repetir duplicaria a fala
                     mandar({"id": pid, "erro": f"{type(e).__name__}: {e}"[:200]})
                     return
 

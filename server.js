@@ -65,6 +65,13 @@ const emitirMensagem = (m) => io.emit('message', midia.assinarMensagem(m));
 
 // ---- Rotas ----
 app.get('/health', (req, res) => res.json({ ok: true }));
+// Aviso da Aria para o grupo dos relatórios automáticos. Só aceita de dentro do servidor (o Caddy
+// acrescenta X-Forwarded-For no que vem da internet) e com a assinatura do segredo local.
+app.post('/interno/aviso', async (req, res) => {
+  if (req.headers['x-forwarded-for'] || !midia.conferirInterno(req.body, req.headers['x-assinatura'])) return res.status(404).end();
+  try { await wa.enviarParaGrupo((await agendador.carregarConfig()).grupoNome, req.body.texto.slice(0, 1500)); res.json({ ok: true }); }
+  catch (e) { res.status(503).json({ error: e.message }); }
+});
 
 // ============================================================
 // AGENDA DE AVALIAÇÕES (psicóloga / instrutor de tiro) — páginas externas com login próprio

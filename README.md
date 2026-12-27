@@ -126,6 +126,10 @@ docker compose logs --tail 50 aria         # ver o que está acontecendo
 - **Preços do Claude:** ficam em `aria/gastos.js`. Se a Anthropic mudar o preço, atualize lá.
 - **Contas (GRU, extras, valores, acervo):** `aria/consultas/consultas.py` copia as regras do `app.js` do Gestão.
   Mudou a regra lá, mude aqui.
+- **Documentos (`aria/documentos/`):** `ler.py` lê sem custo; `olhar.js` chama o Claude só no que sobrou; `regras.js` decide validade, destino e nome; `documentos.js` organiza, desfaz e acompanha. Mudou o `ler.py`? Suba `VERSAO` em `leitor.js` para reler.
+- **Checklists:** `aria/documentos/checklists-padrao.json` é cópia do `data.js` do Gestão. As mudanças feitas pela tela chegam sozinhas (`checklists_config`); mudança no `data.js` precisa ser copiada.
+- **Gravação com conferência:** ao ligar, a Aria testa num arquivo `teste_aria.json` (e apaga) se o OneDrive recusa gravação por cima de outra. O resultado aparece no log: `gravação com conferência: direto`, `sessao` ou `nenhum`.
+- **Aviso no WhatsApp:** quando uma organização termina com a página fechada, a Aria pede ao gateway (rota interna `/interno/aviso`, assinada com `data/midia-secret`) para avisar no grupo configurado nos relatórios automáticos.
 - **Dados da Aria:** `data/aria.db` (conversas, memória, gastos, nomes aprendidos).
 - **Testes:** `npm test` (não gasta crédito).
 

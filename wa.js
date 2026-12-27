@@ -704,14 +704,14 @@ async function processarMensagem(m, live = true) {
           const representados = await comTempoLimite(clientes.acharRepresentados(phone), 30000, 'busca dos representados');
           for (const r of representados) {
             try {
-              await comTempoLimite(graph.salvarArquivoCliente(r.Title, mediaName, buffer, SUBPASTA_INTERMEDIADOR), 120000, 'envio à pasta');
-              if (!savedPath) savedPath = `${graph.DOCS_PATH}/${r.Title}/${graph.SUBPASTA_RECEBIDOS}/${SUBPASTA_INTERMEDIADOR}/${mediaName}`;
+              const salvo = await comTempoLimite(graph.salvarArquivoCliente(r.Title, mediaName, buffer, SUBPASTA_INTERMEDIADOR), 120000, 'envio à pasta');
+              if (!savedPath) savedPath = `${graph.DOCS_PATH}/${r.Title}/${graph.SUBPASTA_RECEBIDOS}/${SUBPASTA_INTERMEDIADOR}/${(salvo && salvo.name) || mediaName}`;
               console.log(`[wa] arquivo "${mediaName}" do intermediador salvo na pasta de ${r.Title}`);
             } catch (e2) { console.error(`[wa] arquivar mídia do intermediador (${r.Title}):`, e2.message); }
           }
           if (cliente) {
-            await comTempoLimite(graph.salvarArquivoCliente(cliente.Title, mediaName, buffer), 120000, 'envio à pasta');
-            savedPath = `${graph.DOCS_PATH}/${cliente.Title}/${graph.SUBPASTA_RECEBIDOS}/${mediaName}`;
+            const salvo = await comTempoLimite(graph.salvarArquivoCliente(cliente.Title, mediaName, buffer), 120000, 'envio à pasta');
+            savedPath = `${graph.DOCS_PATH}/${cliente.Title}/${graph.SUBPASTA_RECEBIDOS}/${(salvo && salvo.name) || mediaName}`;
             console.log(`[wa] arquivo "${mediaName}" salvo na pasta de ${cliente.Title}`);
           } else if (!representados.length) {
             console.warn(`[wa] mídia recebida de ${phone} sem cliente correspondente — não arquivada.`);
