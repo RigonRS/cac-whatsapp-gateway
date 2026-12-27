@@ -107,3 +107,26 @@ histórico, vínculo com o cliente e **arquivamento automático dos arquivos rec
 **Fase 2:** multi-atendente (assumir/transferir, ver quem atende), etiquetas, notas,
 respostas rápidas. **Fase 3:** robô (boas-vindas, menu, palavras-chave, horário) e
 disparos automáticos ligados aos processos.
+
+---
+
+## Aria (assistente com o Claude)
+
+Roda em um contêiner separado (`aria`, pasta `aria/`), em `https://SEU_DOMINIO/aria/...`.
+Só o Matheus e a Simone entram, e ela só chama o Claude quando um deles faz um pedido.
+
+```bash
+bash aria/configurar.sh                    # guardar ou trocar a chave do Claude
+docker compose up -d --build               # instalar ou atualizar
+docker compose restart caddy               # só quando o Caddyfile mudar
+docker compose logs --tail 50 aria         # ver o que está acontecendo
+```
+
+- **Limite de gasto:** `ARIA_LIMITE_MES` no `.env` (reais por mês). `ARIA_CAMBIO` é quanto vale 1 dólar.
+- **Preços do Claude:** ficam em `aria/gastos.js`. Se a Anthropic mudar o preço, atualize lá.
+- **Contas (GRU, extras, valores, acervo):** `aria/consultas/consultas.py` copia as regras do `app.js` do Gestão.
+  Mudou a regra lá, mude aqui.
+- **Dados da Aria:** `data/aria.db` (conversas, memória, gastos, nomes aprendidos).
+- **Testes:** `npm test` (não gasta crédito).
+
+Os arquivos do WhatsApp (`/media/...`) só abrem com link assinado, que vence em 1 a 2 dias (`midia.js`).

@@ -16,6 +16,7 @@ const agendador = require('./agendador');
 const graph = require('./graph');
 const docsPortal = require('./docsportal');
 const { criarAgenda } = require('./agenda');
+const { criarMidia } = require('./midia');
 
 // Erros não tratados (ex.: de dentro da biblioteca do WhatsApp) NÃO derrubam mais o
 // programa: antes ele reiniciava e as mensagens que estavam sendo gravadas se perdiam.
@@ -56,7 +57,11 @@ io.on('connection', (socket) => {
 });
 
 // ---- Arquivos de mídia (fotos/documentos) servidos para o front ----
-app.use('/media', cors({ origin: corsOrigin }), express.static(path.join(DATA_DIR, 'media')));
+// Só com link assinado (ver midia.js). Todo aviso de mensagem para o painel passa por
+// emitirMensagem, que coloca a assinatura.
+const midia = criarMidia({ dataDir: DATA_DIR });
+app.use('/media', cors({ origin: corsOrigin }), midia.conferir, express.static(path.join(DATA_DIR, 'media')));
+const emitirMensagem = (m) => io.emit('message', midia.assinarMensagem(m));
 
 // ---- Rotas ----
 app.get('/health', (req, res) => res.json({ ok: true }));
@@ -74,7 +79,7 @@ const agenda = criarAgenda({
     enviado.author = 'Agenda';
     if (!enviado.phone) enviado.phone = db.getChatPhone(enviado.jid);
     db.registrarMensagem({ ...enviado, nomeContato: null });
-    io.emit('message', enviado);
+    emitirMensagem(enviado);
   },
   aoMudar: (d) => io.emit('agenda', d),
   // V6.21: celular do cliente para o lembrete de 1 dia antes
@@ -207,7 +212,7 @@ app.get('/messages', requireAuth, (req, res) => {
   if (!jid) return res.status(400).json({ error: 'jid é obrigatório' });
   db.marcarLido(jid);
   io.emit('read', { jid });
-  res.json({ messages: db.listarMensagens(jid) });
+  res.json({ messages: db.listarMensagens(jid).map(midia.assinarMensagem) });
 });
 
 app.get('/avatar', requireAuth, async (req, res) => {
@@ -231,8 +236,8 @@ app.post('/send', requireAuth, async (req, res) => {
     enviado.replyBody = replyBody;
     if (!enviado.phone) enviado.phone = db.getChatPhone(jid); // agrupa @lid x @s.whatsapp.net
     db.registrarMensagem({ ...enviado, nomeContato: null });
-    io.emit('message', enviado);
-    res.json({ ok: true, message: enviado });
+    emitirMensagem(enviado);
+    res.json({ ok: true, message: midia.assinarMensagem(enviado) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -245,8 +250,8 @@ app.post('/send-media', requireAuth, async (req, res) => {
     enviado.author = req.atendente;
     if (!enviado.phone) enviado.phone = db.getChatPhone(jid);
     db.registrarMensagem({ ...enviado, nomeContato: null });
-    io.emit('message', enviado);
-    res.json({ ok: true, message: enviado });
+    emitirMensagem(enviado);
+    res.json({ ok: true, message: midia.assinarMensagem(enviado) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -260,8 +265,8 @@ app.post('/forward', requireAuth, async (req, res) => {
     enviado.author = req.atendente;
     if (!enviado.phone) enviado.phone = db.getChatPhone(toJid);
     db.registrarMensagem({ ...enviado, nomeContato: null });
-    io.emit('message', enviado);
-    res.json({ ok: true, message: enviado });
+    emitirMensagem(enviado);
+    res.json({ ok: true, message: midia.assinarMensagem(enviado) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -450,7 +455,7 @@ db.aoMudarPreview((p) => {
 wa.initWA({
   onMessage: (registro) => {
     db.registrarMensagem(registro);
-    io.emit('message', registro);
+    emitirMensagem(registro);
     // V6.21: resposta do cliente ao lembrete da avaliação (SIM / NÃO)
     try { agenda.aoReceberMensagem(registro); } catch (e) { console.error('[agenda] resposta ao lembrete:', e.message); }
     // Se a mensagem foi enviada por nós (de outro aparelho), a conversa foi lida -> sincroniza

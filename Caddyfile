@@ -1,7 +1,15 @@
 # Caddy obtém o certificado HTTPS automaticamente (Let's Encrypt)
 # desde que o domínio {$DOMAIN} aponte para o IP desta VPS.
+# /aria/... vai para a Aria; todo o resto continua indo para o gateway do WhatsApp.
 {$DOMAIN} {
-	reverse_proxy gateway:3000
+	handle /aria/* {
+		reverse_proxy aria:3100 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy gateway:3000
+	}
 }
 
 # Agenda da psicóloga e do instrutor de tiro (agenda.prbelico.com.br/psicologa e /instrutor).

@@ -1,12 +1,29 @@
 services:
   gateway:
     build: .
+    image: cac-gateway:local
     restart: unless-stopped
     env_file: .env
     volumes:
       - ./data:/app/data
     expose:
       - "3000"
+
+  # Aria (assistente): mesma imagem do gateway, em processo separado e com teto de uso,
+  # para nunca atrapalhar o WhatsApp. O servidor tem 1 núcleo e 4 GB.
+  aria:
+    build: .
+    image: cac-gateway:local
+    command: ["node", "aria/servidor.js"]
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    expose:
+      - "3100"
+    cpus: 0.7
+    cpu_shares: 256
+    mem_limit: 1536m
 
   caddy:
     image: caddy:2

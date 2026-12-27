@@ -1,0 +1,194 @@
+// Servidor inteiro com um "Claude de mentira" (sem gastar crédito) e dados inventados.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
+const Anthropic = require('@anthropic-ai/sdk').default;
+const { abrirBanco } = require('../banco');
+const { criarDados } = require('../dados');
+const { criarApp } = require('../servidor');
+
+const CLIENTES = [
+  { id: 1, Title: 'João Pedro Donadello', CPF: '111.111.111-11', Categoria: 'Atirador', NivelAtirador: 'I', Celular: '54999990001', SenhaGOV: 'SEGREDO123' },
+  { id: 2, Title: 'Carlos Alberto Schaefer', CPF: '222.222.222-22', Categoria: 'Caçador' },
+  { id: 3, Title: 'Maria Souza Lima', CPF: '333.333.333-33' }, { id: 4, Title: 'Maria Rosa Lima', CPF: '444.444.444-44' },
+];
+const ARQ = { clientes: CLIENTES, processos: [{ id: 10, ClienteId: 1, ClienteNome: 'João Pedro Donadello', TipoProcesso: 'Guia de Tráfego', Status: 'Em análise' }],
+  documentos: [], armas: [{ id: 5, ClienteId: 1, Marca: 'Taurus', AtividadeCadastrada: 'Atirador', GrupoCalibre: 'Permitido' }], orcamentos: [], demandas: [] };
+
+// Claude de mentira: cada chamada consome a próxima resposta do roteiro.
+function falsoClaude() {
+  const f = { roteiro: [], recebidos: [], demora: 0 };
+  f.srv = http.createServer((q, s) => {
+    let b = ''; q.on('data', (d) => { b += d; }); q.on('end', async () => {
+      f.recebidos.push(JSON.parse(b));
+      const r = f.roteiro.shift() || { texto: 'ok' };
+      if (r.status) { s.writeHead(r.status, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ type: 'error', error: { type: 'x', message: r.msg || 'erro' } })); }
+      s.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const ev = (t, d) => s.write(`event: ${t}\ndata: ${JSON.stringify({ type: t, ...d })}\n\n`);
+      ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 500, cache_read_input_tokens: 3000, cache_creation_input_tokens: 0, output_tokens: 1 } } });
+      let i = 0;
+      ev('content_block_start', { index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
+      ev('content_block_delta', { index: i, delta: { type: 'signature_delta', signature: 'ass' + f.recebidos.length } });
+      ev('content_block_stop', { index: i++ });
+      if (r.texto) {
+        ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+        for (const p of r.texto.match(/.{1,9}/gs)) { ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: p } }); if (r.demora) await new Promise((z) => setTimeout(z, r.demora)); }
+        ev('content_block_stop', { index: i++ });
+      }
+      for (const u of r.usar || []) {
+        ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: 'tu' + f.recebidos.length + i, name: u[0], input: {} } });
+        ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(u[1]) } });
+        ev('content_block_stop', { index: i++ });
+      }
+      ev('message_delta', { delta: { stop_reason: r.parou || (r.usar ? 'tool_use' : 'end_turn'), stop_sequence: null }, usage: { output_tokens: 80 } });
+      ev('message_stop', {}); s.end();
+    });
+  });
+  return f;
+}
+async function montar(ctx, { limite = 10 } = {}) {
+  const f = falsoClaude(); await new Promise((r) => f.srv.listen(0, r));
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'aria-srv-'));
+  const graph = { listarDadosInterno: async () => new Map(Object.keys(ARQ).map((n) => [n, '1'])), lerDadosInterno: async (n) => JSON.parse(JSON.stringify(ARQ[n])) };
+  const falas = [];
+  process.env.FRONT_ORIGIN = 'https://gestao.prbelico.com.br';
+  const a = criarApp({
+    db: abrirBanco(':memory:'), dados: criarDados({ graph, pasta }), bancoWhats: path.join(pasta, 'nao-existe.db'), gastos: { limite, cambio: 6 },
+    cliente: new Anthropic({ apiKey: 'teste', baseURL: `http://127.0.0.1:${f.srv.address().port}`, maxRetries: 0 }),
+    voz: { criar: (t) => { falas.push(t); return 'v' + falas.length; }, entregar: (i, s) => s.status(404).end(), credencialOuvir: async () => ({ azure: true, token: 't', regiao: 'x' }), registrarOuvido() {}, ligar() {}, temAzure: false },
+    requireAuth: (q, s, n) => { const u = (q.headers.authorization || '').slice(7); if (!u) return s.status(401).json({ error: 'x' }); q.atendente = u; q.isAdmin = ['Matheus', 'Simone'].includes(u); n(); },
+  });
+  const srv = a.app.listen(0); await new Promise((r) => srv.on('listening', r));
+  ctx.after(() => { a.consultas.desligar(); for (const s of [srv, f.srv]) { s.closeAllConnections(); s.close(); } });
+  const base = `http://127.0.0.1:${srv.address().port}/aria`;
+  const ir = (m, u, corpo, quem = 'Matheus') => fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', ...(quem ? { Authorization: 'Bearer ' + quem } : {}) }, body: corpo ? JSON.stringify(corpo) : undefined });
+  const pedir = async (corpo, quem) => {
+    const r = await ir('POST', '/pedido', typeof corpo === 'string' ? { texto: corpo } : corpo, quem);
+    if (r.status !== 200) return { status: r.status };
+    const evs = (await r.text()).split('\n\n').filter((x) => x.startsWith('event:')).map((x) => ({ ev: x.match(/event: (.*)/)[1], d: JSON.parse(x.match(/data: (.*)/)[1]) }));
+    const de = (n) => evs.filter((e) => e.ev === n).map((e) => e.d);
+    return { status: 200, evs, de, texto: de('texto').map((d) => d.d).join(''), fim: de('fim')[0].situacao, custo: de('custo')[0] };
+  };
+  return { ...a, f, falas, base, ir, pedir };
+}
+
+test('porta: sem login 401, operador 403, admin entra', async (ctx) => {
+  const t = await montar(ctx);
+  assert.equal((await t.ir('GET', '/saude', null, null)).status, 200);
+  for (const [m, u] of [['POST', '/pedido'], ['GET', '/estado'], ['GET', '/memoria'], ['GET', '/ouvir/credencial'], ['POST', '/cancelar']]) {
+    assert.equal((await t.ir(m, u, m === 'POST' ? { texto: 'oi' } : null, null)).status, 401, u);
+    assert.equal((await t.ir(m, u, m === 'POST' ? { texto: 'oi' } : null, 'Priscila')).status, 403, u);
+  }
+  assert.equal(t.f.recebidos.length, 0);
+  const e = await (await t.ir('GET', '/estado')).json();
+  assert.equal(e.gasto.mes, 0); assert.equal(e.claude, true);
+});
+
+test('pergunta com consulta: nome mal ouvido, resposta por partes, voz por frase e custo', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ usar: [['ficha_do_cliente', { cliente: 'joão donadelo', assuntos: ['armas', 'acervo', 'cadastro'] }]] },
+    { texto: 'O João Pedro Donadello tem uma arma. Ainda cabem três no acervo de Atirador.\n---\n- Taurus' }];
+  const r = await t.pedir('quantas armas tem o joão donadelo');
+  assert.equal(r.fim, 'pronto');
+  assert.deepEqual(t.falas, ['O João Pedro Donadello tem uma arma.', 'Ainda cabem três no acervo de Atirador.']);
+  assert.ok(r.texto.includes('- Taurus'));
+  const res = JSON.stringify(t.f.recebidos[1].messages);
+  assert.ok(res.includes('Taurus') && res.includes('vagas_de_armas'));
+  assert.ok(!JSON.stringify(t.f.recebidos).includes('SEGREDO123'), 'senha GOV não pode ir ao Claude');
+  const esperado = 2 * (500 * 0.1 + 3000 * 0.01 + 80 * 0.5) / 1e6 * 6;
+  assert.ok(Math.abs(r.custo.pedido - esperado) < 1e-9);
+  // segunda pergunta: a conversa anterior vai igual (só cresce) e o começo é idêntico (cache)
+  t.f.roteiro = [{ texto: 'Sim.' }];
+  await t.pedir('e isso está certo?');
+  const semCache = (m) => JSON.stringify(m).replace(/,"cache_control":\{"type":"ephemeral"\}/g, '');
+  const a = t.f.recebidos[1], b = t.f.recebidos[2];
+  assert.equal(semCache(b.messages.slice(0, a.messages.length)), semCache(a.messages));
+  assert.equal(JSON.stringify([a.system, a.tools]), JSON.stringify([b.system, b.tools]));
+  assert.equal(b.messages.length, a.messages.length + 2);
+  for (const k of ['temperature', 'top_p', 'top_k', 'tool_choice', 'fallbacks']) assert.ok(!(k in b));
+});
+
+test('nome duvidoso: mostra opções, não consulta; escolher segue com o cliente certo', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ usar: [['ficha_do_cliente', { cliente: 'Maria Lima', assuntos: ['armas'] }]] }, { texto: 'É a Maria Souza Lima ou a Maria Rosa Lima?' }, { texto: 'Certo.' }];
+  const r = await t.pedir('armas da maria lima');
+  assert.equal(r.de('opcoes')[0].lista.length, 2);
+  assert.ok(!JSON.stringify(t.f.recebidos[1].messages).includes('"armas"\\"'));
+  await t.pedir({ escolha: { clienteId: '4', ouvido: 'Maria Lima' } });
+  assert.match(JSON.stringify(t.f.recebidos[2].messages.at(-1)), /Maria Rosa Lima \(id:4\)/);
+  assert.equal(t.db.prepare('SELECT COUNT(*) n FROM nomes_ouvidos').get().n, 0, 'empate verdadeiro não vira aprendizado');
+  await t.pedir({ escolha: { clienteId: '2', ouvido: 'Carlos Chefer Alberto Xis' } });
+  assert.equal(t.nomes.resolver('Carlos Chefer Alberto Xis').id, '2');
+});
+
+test('atalho abre página e perfil sem chamar o Claude', async (ctx) => {
+  const t = await montar(ctx);
+  let r = await t.pedir('Aria, abre a página de orçamentos, por favor.');
+  assert.equal(r.de('acao')[0].rota, 'orcamentos'); assert.equal(r.custo.pedido, 0);
+  r = await t.pedir('abrir o perfil do Carlos Chefer');
+  assert.deepEqual(r.de('acao')[0].params, { id: '2' });
+  assert.equal(t.f.recebidos.length, 0);
+  await t.pedir('abre o perfil da Maria Lima e me diz as armas');
+  assert.equal(t.f.recebidos.length, 1, 'pedido composto vai para o Claude');
+  assert.equal(t.f.recebidos[0].messages.length, 5, 'os atalhos entram na conversa');
+});
+
+test('trava de gasto: com limite de centavos nem chama o Claude', async (ctx) => {
+  const t = await montar(ctx, { limite: 0.001 });
+  const r = await t.pedir('quantos processos em análise');
+  assert.equal(t.f.recebidos.length, 0); assert.match(r.texto, /limite de gasto/); assert.equal(r.custo.mes, 0);
+  assert.equal((await t.pedir('abrir clientes')).fim, 'pronto');
+});
+
+test('erros viram frases e não estragam a conversa', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ texto: 'Oi.' }]; await t.pedir('oi');
+  for (const [r, re] of [[{ status: 401 }, /chave/], [{ status: 400, msg: 'Your credit balance is too low' }, /créditos/], [{ status: 529 }, /ocupado/], [{ texto: 'x', parou: 'refusal' }, /outro jeito/]]) {
+    t.f.roteiro = [r]; const x = await t.pedir('pergunta'); assert.match(x.texto, re); assert.equal(x.fim, 'erro');
+  }
+  assert.equal(t.db.prepare('SELECT COUNT(*) n FROM mensagens').get().n, 2);
+  assert.equal(t.db.prepare(`SELECT COUNT(*) n FROM gastos WHERE situacao = 'reservado'`).get().n, 0);
+  t.f.roteiro = [{ usar: [['ficha_do_cliente', { assuntos: ['x'] }], ['nao_existe', {}]] }, { texto: 'Fim.' }];
+  await t.pedir('teste');
+  const res = t.f.recebidos.at(-1).messages.at(-1).content; assert.ok(res.every((c) => c.is_error));
+});
+
+test('cancelar para na hora, um pedido por vez, e o próximo funciona', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ texto: 'palavra '.repeat(60), demora: 30 }];
+  const p = t.pedir('conta uma história'); await new Promise((r) => setTimeout(r, 250));
+  assert.equal((await t.pedir('outro')).status, 409);
+  assert.equal((await (await t.ir('POST', '/cancelar')).json()).cancelado, true);
+  const r = await p; assert.equal(r.fim, 'cancelado');
+  assert.ok(t.gastos.resumo().mes > 0, 'interrompida no meio conta pelo pior caso');
+  t.f.roteiro = [{ texto: 'Oi.' }]; assert.equal((await t.pedir('oi')).fim, 'pronto');
+});
+
+test('celular fechou no meio: a resposta fica no histórico', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ texto: 'Resposta que demorou um pouco.', demora: 40 }];
+  const c = new AbortController();
+  const r = await fetch(t.base + '/pedido', { method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer Simone' }, body: '{"texto":"oi"}' });
+  await r.body.getReader().read(); c.abort(); await new Promise((z) => setTimeout(z, 600));
+  const e = await (await t.ir('GET', '/estado', null, 'Simone')).json();
+  assert.equal(e.historico.at(-1).resposta, 'Resposta que demorou um pouco.');
+  assert.equal((await (await t.ir('GET', '/estado')).json()).historico.length, 0, 'Matheus não vê a conversa da Simone');
+});
+
+test('memória: aprende por voz e a regra entra na conversa seguinte', async (ctx) => {
+  const t = await montar(ctx);
+  t.f.roteiro = [{ usar: [['lembrar_regra', { regra: 'Guia de tráfego sempre em PDF' }]] }, { texto: 'Guardado.' }];
+  await t.pedir('lembra que guia é sempre em pdf');
+  await t.ir('POST', '/nova-conversa');
+  await t.pedir('oi');
+  assert.match(t.f.recebidos.at(-1).messages[0].content[0].text, /Guia de tráfego sempre em PDF/);
+  assert.equal(t.f.recebidos.at(-1).messages.length, 1);
+  const { regras } = await (await t.ir('GET', '/memoria')).json();
+  assert.equal((await t.ir('DELETE', '/memoria/' + regras[0].id)).status, 200);
+});
+
+test('ouvir: lista de nomes vai junto com a senha temporária', async (ctx) => {
+  const t = await montar(ctx);
+  const c = await (await t.ir('GET', '/ouvir/credencial')).json();
+  assert.ok(c.frases.includes('Carlos Alberto Schaefer') && c.frases.includes('CRAF'));
+});

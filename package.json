@@ -9,9 +9,12 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "aria": "node aria/servidor.js",
+    "test": "node --test --test-force-exit aria/testes/"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "better-sqlite3": "^11.3.0",
     "cors": "^2.8.5",

@@ -276,4 +276,24 @@ async function getVinculosWhatsApp() {
   return await readJson(`${DATA_FOLDER}/whatsapp_vinculos.json`);
 }
 
-module.exports = { getVinculosWhatsApp, listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
+// ---- Uso INTERNO da Aria (aria/dados.js). Nenhuma rota HTTP devolve isto: aqui vem tudo. ----
+// Nome (sem .json) -> eTag de cada arquivo da pasta de dados, numa consulta só.
+async function listarDadosInterno() {
+  const t = await getMsToken();
+  let url = `${GRAPH}/users/${encodeURIComponent(UPN)}/drive/root:/${DATA_FOLDER}:/children?$select=name,eTag,file&$top=999`;
+  const mapa = new Map();
+  while (url) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
+    if (!res.ok) throw new Error(`listar dados: HTTP ${res.status}`);
+    const j = await res.json();
+    for (const i of j.value || []) if (i.file && i.name.endsWith('.json')) mapa.set(i.name.slice(0, -5), i.eTag);
+    url = j['@odata.nextLink'] || null;
+  }
+  return mapa;
+}
+async function lerDadosInterno(nome) {
+  if (!/^[a-z_]+$/.test(String(nome))) throw new Error('Nome de arquivo inválido.');
+  return readJson(`${DATA_FOLDER}/${nome}.json`);
+}
+
+module.exports = { listarDadosInterno, lerDadosInterno, getVinculosWhatsApp, listarArvoreCliente, idPastaSite, moverArquivo, SUBPASTA_VENCIDOS, getClubes, salvarArquivoSite, getMsToken, getClientes, getProcessos, getDocumentos, getArmas, getOrcamentos, getDemandas, getArquivoDados, getConfigRelatorios, salvarArquivoCliente, listarDocumentosPortal, baixarArquivo, renomearArquivo, DOCS_PATH, SUBPASTA_RECEBIDOS, SUBPASTA_PORTAL };
