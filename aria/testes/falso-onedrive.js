@@ -19,7 +19,7 @@ function falsoOneDrive(dados) {
     criarPastaEm: async (pai, nome) => jaTem(pai, nome) || { ...novo(pai, nome, { folder: {} }), criada: true },
     enviarParaPasta: async (pai, nome, b) => { if (g.falhaEnvio) throw new Error('fora do ar'); return jaTem(pai, nome) ? null : novo(pai, nome, { file: {}, size: b.length, buf: b }); },
     baixarArquivo: async (id) => itens.get(id).buf, mandarParaLixeira: async (id) => { itens.delete(id); },
-    renomearArquivo: async (id, nome) => { itens.get(id).name = nome; },
+    renomearArquivo: async (id, nome) => { const i = itens.get(id), x = jaTem(i.parentReference.id, nome); if (x && x.id !== id) throw new Error('já existe outro arquivo com esse nome na pasta'); i.name = nome; return i; },
     listarDadosInterno: async () => new Map([...json].map(([k, x]) => [k, String(x.v)])), lerDadosInterno: async (k) => JSON.parse(json.get(k).s),
     lerComVersao: async (k) => { const x = json.get(k); return x ? { versao: String(x.v), dados: JSON.parse(x.s) } : { versao: null, dados: null }; },
     gravarSeIgual: async (k, v, versao) => {

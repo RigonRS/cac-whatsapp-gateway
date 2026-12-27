@@ -6,6 +6,7 @@ const { abrirBanco } = require('../banco');
 const { criarDados } = require('../dados');
 const { criarGravador } = require('../documentos/gravar');
 const { criarDocumentos } = require('../documentos/documentos');
+const { criarArrumador } = require('../documentos/arrumar');
 const { criarOlhar } = require('../documentos/olhar');
 const { criarGastos } = require('../gastos');
 const R = require('../documentos/regras');
@@ -28,16 +29,18 @@ function montar(ctx, d) {
   g.pasta(FULANO.Title);
   const db = abrirBanco(':memory:'), pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'aria-doc-'));
   ctx.after(() => fs.rmSync(pasta, { recursive: true, force: true }));
-  const dados = criarDados({ graph: g, pasta }), visoes = new Map(), olhados = [];
+  const dados = criarDados({ graph: g, pasta }), visoes = new Map(), lidos = new Map(), olhados = [];
   const leitor = { LEGIVEL: /\.(pdf|jpe?g|png|heic|docx?)$/i,
-    ler: async (b) => { const x = JSON.parse(b), hash = crypto.createHash('sha256').update(b).digest('hex'); return { hash, leitura: x.l, visao: visoes.get(hash) || null }; },
+    ler: async (b) => { const x = JSON.parse(b), hash = crypto.createHash('sha256').update(b).digest('hex'); lidos.set(hash, x.l); return { hash, leitura: x.l, visao: visoes.get(hash) || null }; },
+    VERSAO: 't', jaLido: (h) => (lidos.has(h) ? { hash: h, leitura: lidos.get(h), visao: visoes.get(h) || null } : null),
     guardarVisao: (h, v) => visoes.set(h, v), imagens: async (b) => [{ base64: '', largura: 10, altura: 10, visao: JSON.parse(b).visao }], paraPdf: async (b) => Buffer.concat([Buffer.from('PDF'), b]) };
   const olhar = { olhar: async ({ imagens, pedidoId }) => { assert.ok(pedidoId); olhados.push(1); return imagens[0].visao ? { visao: { ...V, ...imagens[0].visao } } : { motivo: 'o Claude não conseguiu ler' }; } };
   const gravador = criarGravador({ db, graph: g, pausa: 1 });
-  const nova = () => criarDocumentos({ db, graph: g, dados, leitor, olhar, gravador });
+  const arrumador = criarArrumador({ db, graph: g, dados, leitor, pausa: 0 });
+  const nova = () => criarDocumentos({ db, graph: g, dados, leitor, olhar, gravador, arrumador });
   const docs = nova(), evs = [], ctl = new AbortController();
   const c = { usuario: 'Matheus', pedidoId: 'p1', sinal: ctl.signal, avisar: (e, x) => evs.push([e, x]) };
-  return { g, db, dados, docs, evs, c, ctl, olhados, nova,
+  return { g, db, dados, arrumador, docs, evs, c, ctl, olhados, nova,
     organizar: async (op = {}) => { await dados.atualizar(); return docs.organizar(FULANO, op, c); },
     decidir: async (n, op) => { dados.esquecer(); await dados.atualizar(); return docs.decidir(n, op, () => FULANO, c); },
     proc: (id) => g.ler('processos').find((p) => p.id === id), itens: (id) => JSON.parse(g.ler('processos').find((p) => p.id === id).ChecklistJSON).filter((i) => i.concluido).map((i) => i.nome),
@@ -82,22 +85,24 @@ test('dúvidas: vencido, de outra pessoa, sem assinatura, assinado por outro, wo
   rec('nada.pdf', JSON.stringify({ l: { ...base, certo: false, tipo: null } })); rec('foto.jpg', JSON.stringify({ l: { ...base, formato: 'foto', certo: false, tipo: null }, visao: { tipo: 'nao_documento' } }));
   rec('venc copia.pdf', PSI(-2));
   const r = await t.organizar(), p = Object.fromEntries(r.duvidas.map((d) => [d.arquivo.replace(' copia', ''), d.problema]));
-  assert.match(p['venc.pdf'], /venceu em/); assert.match(p['outro.pdf'], /outra pessoa/); assert.match(p['semass.pdf'], /sem assinatura/); assert.match(p['assoutro.pdf'], /assinado por BELTRANO/);
-  assert.match(p['x.docx'], /Word/); assert.match(p['nada.pdf'], /não identifiquei/); assert.equal(r.fotos_que_nao_sao_documentos, 1); assert.equal(r.arquivos_repetidos, 1);
+  assert.match(p['venc.pdf'], /venceu em/); assert.match(p['outro.pdf'], /outra pessoa/); assert.match(p['semass.pdf'], /não tem assinatura digital/); assert.match(p['assoutro.pdf'], /assinado por BELTRANO/);
+  assert.match(p['x.docx'], /Word/); assert.deepEqual(r.nao_identificados.map((d) => d.arquivo).sort(), ['Não identificado - foto.jpg', 'nada.pdf']); assert.equal(t.olhados.length, 0, 'nunca gasta sem pedirem'); assert.equal(r.arquivos_repetidos, 1);
   assert.deepEqual(t.pastas(), []); assert.deepEqual(t.itens(10), []);
   // decisão: sem "mesmo assim" não passa; com, passa e guarda
   const id = r.duvidas.find((d) => /venc/.test(d.arquivo)).documento;
   assert.ok((await t.decidir(id, {})).nao_organizado); const ok = await t.decidir(id, { mesmoAssim: true });
   assert.match(ok.usado_mesmo_assim, /venceu/); assert.deepEqual(t.itens(10), ['Avaliação Psicológica']);
   const w = r.duvidas.find((d) => d.arquivo === 'x.docx').documento; assert.ok((await t.decidir(w, { mesmoAssim: true, tipo: 'ocupacao' })).nao_organizado, 'Word nunca vira .pdf');
-  const n = r.duvidas.find((d) => d.arquivo === 'nada.pdf').documento; assert.equal((await t.decidir(n, { ignorar: true })).ignorado, 'nada.pdf');
-  assert.equal((await t.organizar()).duvidas.some((d) => d.arquivo === 'nada.pdf'), false);
+  const n = r.nao_identificados.find((d) => d.arquivo === 'nada.pdf').documento; assert.equal((await t.decidir(n, { ignorar: true })).ignorado, 'nada.pdf');
+  assert.equal((await t.organizar()).nao_identificados.length, 1);
+  const o = await t.organizar({ olhar: true }); assert.ok(t.olhados.length >= 1); assert.equal(o.desprezados, 1, 'mandou olhar: era foto comum');
 });
 
-test('foto de CNH: Claude olha, vira PDF; serve para vários processos', async (ctx) => {
+test('foto de CNH: só com ordem o Claude olha, vira PDF; serve para vários processos', async (ctx) => {
   const t = montar(ctx, { processos: [proc(10, 'Guia de Tráfego', ['Documento de Identificação', 'X']), proc(11, 'Apostilamento', ['Requerimento', 'Documento de Identificação'])] });
   t.g.receber(FULANO.Title, 'IMG.jpg', JSON.stringify({ l: { ...base, formato: 'foto', certo: false, tipo: null, texto: '', cpfs: [] }, visao: { tipo: 'identidade', validade: '2031-05-20' } }));
-  const r = await t.organizar(); assert.equal(t.olhados.length, 1); assert.equal(r.organizados[0].virou.length, 2);
+  assert.equal((await t.organizar()).nao_identificados.length, 1); assert.equal(t.olhados.length, 0);
+  const r = await t.organizar({ olhar: true }); assert.equal(t.olhados.length, 1); assert.equal(r.organizados[0].virou.length, 2);
   assert.ok(t.pastas().includes('Apostilamento/2 - Documento de Identificação Val 20-05-2031.pdf')); assert.deepEqual(t.itens(10), ['Documento de Identificação']); assert.deepEqual(t.itens(11), ['Documento de Identificação']);
   const arq = [...t.g.itens.values()].find((i) => i.name.startsWith('1 - Documento')); assert.equal(arq.buf.subarray(0, 3).toString(), 'PDF');
 });
@@ -132,7 +137,9 @@ test('demanda sem processo aberto avisa; sem nada em aberto pergunta', async (ct
   let t = montar(ctx, { demandas: [{ id: 7, numero: 'D066', clienteId: 1, itens: [{ tipo: TIPO, qtd: 1 }] }] });
   t.g.receber(FULANO.Title, 'psi.pdf', PSI()); assert.match((await t.organizar()).avisos[0], /D066 ainda não teve o processo/);
   t = montar(ctx, {}); t.g.receber(FULANO.Title, 'psi.pdf', PSI()); const r = await t.organizar();
-  assert.match(r.duvidas[0].problema, /nenhum processo, demanda ou orçamento/); assert.deepEqual(t.pastas(), []);
+  assert.equal(r.recebidos_que_nenhum_checklist_pede.length, 1); assert.equal(r.duvidas, undefined); assert.deepEqual(t.pastas(), []);
+  // o processo abre depois: aí o documento serve
+  t.g.salvar('processos', [proc(10, 'Guia de Tráfego', ['Avaliação Psicológica'])]); t.dados.esquecer(); assert.equal((await t.organizar()).organizados.length, 1);
 });
 
 test('CTF + SIMAF no mesmo item: só dá baixa quando os dois chegam', async (ctx) => {
@@ -178,7 +185,7 @@ test('antigos ficam de fora, pasta já existente é reaproveitada e nada é subs
   const t = montar(ctx, { processos: [proc(10, 'Guia de Tráfego', ['Avaliação Psicológica', 'X'], { demandaNumero: 'D034' })] });
   t.g.receber(FULANO.Title, 'velho.pdf', PSI(300), 60); t.g.receber(FULANO.Title, 'psi.pdf', PSI());
   const p = t.g.pasta(FULANO.Title, 'GTS D034 - O040'), nome = `1 - Avaliação Psicológica Val ${val(dia(100))}.pdf`; t.g.novo(p.id, nome, { file: {}, buf: Buffer.from('da equipe') });
-  const r = await t.organizar(); assert.match(r.arquivos_antigos_nao_conferidos, /^1 /);
+  const r = await t.organizar(); assert.equal(r.arquivos_anteriores_nao_vistos, 1);
   assert.deepEqual(t.pastas(), ['GTS D034 - O040', `GTS D034 - O040/${nome.replace('.pdf', ' (2).pdf')}`, `GTS D034 - O040/${nome}`].sort());
   assert.equal((await t.organizar({ dias: 90 })).duvidas[0].problema, 'esse item já está marcado no checklist');
 });
@@ -210,4 +217,43 @@ test('olhar: Haiku seguro basta; em dúvida chama o Sonnet; limite e resposta co
   const pobre = criarOlhar({ api, gastos: criarGastos({ db: abrirBanco(':memory:'), limite: 0.001 }) }), n = chamadas.length;
   assert.match((await pobre.olhar({ imagens: img, leitura: {}, pedidoId: 'p' })).motivo, /limite/); assert.equal(chamadas.length, n);
   await assert.rejects(async () => { const x = await o.olhar({ imagens: img, leitura: {} }); if (x.motivo) throw new Error(x.motivo); });
+});
+
+test('só a última remessa: CAR, Pix e conta de outra pessoa são informação; código do gov.br é desprezado; nada gasta', async (ctx) => {
+  const t = montar(ctx, { processos: [proc(10, 'Exclusão de Atividade', ['Documento de Identificação'])] }), rec = (n, c, d) => t.g.receber(FULANO.Title, n, c, d);
+  const F = { formato: 'pdf' }, foto = { formato: 'foto', certo: false, ocr: true };
+  rec('velha.pdf', doc('identidade', { ...F, certo: false }), 27);
+  rec('RS-1.pdf', doc('car', { ...F, detalhe: 'RS-4318200-AB - Fazenda Do Cedro', cpfs: ['33333333333'] }));
+  rec('sicredi_1.pdf', doc('comprovante_pagamento', { ...F, detalhe: 'R$ 334,40', emissao: '2026-12-21', emissao_certa: false }));
+  rec('26_13.07.pdf', doc('residencia', { ...F, certo: false, rotulo: 'Conta de Luz', emissao: dia(-90), cpfs: ['22222222222'], texto: 'leandro de tal '.repeat(30) }));
+  rec('image-1.jpg', doc('codigo_gov', { ...foto, sal: 1 })); rec('image-2.jpg', doc('codigo_gov', { ...foto, sal: 2 }));
+  const r = await t.organizar();
+  assert.equal(r.arquivos_anteriores_nao_vistos, 1); assert.equal(r.desprezados, 2); assert.equal(r.duvidas, undefined); assert.equal(t.olhados.length, 0);
+  assert.deepEqual(r.recebidos_que_nenhum_checklist_pede.map((x) => x.arquivo).sort(), ['CAR - RS-4318200-AB - Fazenda Do Cedro.pdf', 'Comprovante de Pagamento - R$ 334,40 - 21-12-2026.pdf', `Conta de Luz - de outra pessoa Val ${val(dia(-60))}.pdf`]);
+  const nomes = t.g.arvore().filter((x) => /gov\.br/.test(x)); assert.equal(nomes.length, 2); assert.match(nomes.join(), / \(2\)\.jpg/);
+  assert.ok(t.g.arvore().some((x) => /velha\.pdf$/.test(x)), 'o antigo não foi tocado');
+});
+
+test('arrumar: madrugada renomeia tudo, uma vez só; nome trocado por uma pessoa vale; dá para voltar', async (ctx) => {
+  const t = montar(ctx, { processos: [proc(10, 'Guia de Tráfego', ['Documento de Identificação', 'Anexo C'])] }), foto = { formato: 'foto', certo: false, ocr: true };
+  t.g.receber(FULANO.Title, 'IMG_1.jpg', JSON.stringify({ l: { ...base, ...foto, tipo: null, texto: '', cpfs: [] } }), 40);
+  t.g.receber(FULANO.Title, 'anexo.pdf', doc('anexo_c', { formato: 'pdf', emissao: dia(-1), assinaturas: [{ nome: 'FULANO DE TAL DA SILVA', cpf: '11111111111', data: H }] }));
+  t.g.receber('Pessoa Sem Cadastro', 'x.pdf', doc('car', { formato: 'pdf' }));
+  assert.equal(await t.arrumador.varrer({ aQualquerHora: true }), 3); assert.equal(await t.arrumador.varrer({ aQualquerHora: true }), 0, 'não relê');
+  const rec = () => t.g.arvore().filter((x) => /Recebidos Whatsapp\//.test(x)).map((x) => x.split('/').pop());
+  assert.deepEqual(rec().sort(), [`Anexo C - com assinatura digital Val ${val(dia(29))}.pdf`, 'CAR.pdf', 'Não identificado - IMG_1.jpg']);
+  // alguém (ou a rotina do Claude Cowork) identificou e renomeou
+  const i = [...t.g.itens.values()].find((x) => /IMG_1/.test(x.name)); i.name = 'CNH Val 20-05-2031.jpg';
+  const r = await t.organizar({ dias: 90 }); assert.equal(r.organizados.length, 2); assert.equal(t.olhados.length, 0); assert.ok(t.pastas().includes('Guia de Tráfego/1 - Documento de Identificação Val 20-05-2031.pdf'));
+  assert.equal(await t.arrumador.voltar(), 2); assert.deepEqual(rec().sort(), ['CNH Val 20-05-2031.jpg', 'anexo.pdf', 'x.pdf'].sort());
+});
+
+test('arrumar: o que chega pelo WhatsApp ganha nome na hora; falha de internet tenta de novo', async (ctx) => {
+  const t = montar(ctx, {}), Database = require('better-sqlite3'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aria-wa-')), w = path.join(dir, 'wa.db');
+  ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const x = new Database(w); x.exec('CREATE TABLE messages (ts INTEGER, from_me INTEGER, saved_path TEXT)'); const s = Math.floor(Date.now() / 1000);
+  x.prepare('INSERT INTO messages VALUES (?, 0, ?)').run(s, `PRISCILA/CR'S/${FULANO.Title}/Recebidos Whatsapp/a.pdf`); x.close();
+  t.g.receber(FULANO.Title, 'a.pdf', doc('car', { formato: 'pdf' })); const mae = t.g.pastaMaeCliente; t.g.pastaMaeCliente = async () => { throw new Error('fora do ar'); };
+  await assert.rejects(t.arrumador.chegou(w)); t.g.pastaMaeCliente = mae;
+  assert.equal(await t.arrumador.chegou(w), 1); assert.ok(t.g.arvore().some((n) => n.endsWith('/CAR.pdf'))); assert.equal(await t.arrumador.chegou(w), 0);
 });

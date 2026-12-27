@@ -44,6 +44,20 @@ const TIPOS = {
   credenciamento_armeiro: { nome: 'Credenciamento do Armeiro', impressa: true, opcional: true, item: (k) => /armeiro/.test(k) },
   autorizacao_caca: { nome: 'Autorização de Caça', impressa: true, opcional: true, item: (k) => /autorizacao de caca/.test(k) },
   guia: { nome: 'Guia de Tráfego', impressa: true, item: () => false },
+  declaracao_sem_arma: { nome: 'Declaração de Inexistência de Arma', dias: 30, assina: true, item: (k) => /inexistencia de arma|nao possuir? arma/.test(k) },
+  correcao_cr: { nome: 'Formulário Correção Vencimento CR', assina: true, item: (k) => /formulario.*\bcr\b|(?:correcao|retificacao).*(?:vencimento|validade)/.test(k) },
+  segundo_endereco: { nome: 'Declaração de Não Possuir 2° Endereço', dias: 30, assina: true, item: (k) => /declaracao.*(?:2\s*[°ºo]|segundo) endereco/.test(k) },
+  // info = serve de consulta, não vai para checklist. desprezar = não serve para nada.
+  car: { nome: 'CAR', info: true, item: (k) => /^car\b|cadastro ambiental/.test(k) },
+  comprovante_pagamento: { nome: 'Comprovante de Pagamento', info: true, item: () => false },
+  boletim_ocorrencia: { nome: 'Boletim de Ocorrência', info: true, item: (k) => /boletim|ocorrencia/.test(k) },
+  alvara_judicial: { nome: 'Alvará Judicial', info: true, item: (k) => /alvara judicial/.test(k) },
+  certidao_civil: { nome: 'Certidão de Nascimento ou Casamento', info: true, item: (k) => /certidao de (?:nascimento|casamento)/.test(k) },
+  nota_fiscal_outra: { nome: 'Nota Fiscal', info: true, item: () => false },
+  boleto: { nome: 'Boleto', info: true, item: () => false },
+  planilha_treino: { nome: 'Planilha de Treino', info: true, item: () => false },
+  print_tela: { nome: 'Print de Tela', info: true, item: () => false },
+  codigo_gov: { nome: 'Código gov.br (desprezar)', desprezar: true, item: () => false },
   outro: { nome: 'Outro documento', item: () => false },
 };
 
@@ -60,6 +74,19 @@ function validadeDe(tipo, { emissao, validade }) {
   if (t.dias) return dataOk(emissao) ? { validade: somarDias(emissao, t.dias) } : { validade: null, falta: 'a data de emissão' };
   if (t.impressa) return dataOk(validade) ? { validade } : { validade: null, ...(t.opcional ? {} : { falta: 'a data de validade' }) };
   return { validade: null };
+}
+
+// Junta o que o script leu com o que o Claude viu (quando viu) e com o que o usuário ou o nome do arquivo dizem.
+// Texto de verdade (não OCR) tem a última palavra. Data sem certeza não vale: volta em "talvez", para confirmar.
+function juntar(l, v, over = {}) {
+  const usarScript = l.certo && l.tipo;
+  const tipo = over.tipo || (usarScript ? l.tipo : (v ? v.tipo : l.tipo));
+  const emissao = over.emissao || (usarScript && l.emissao_certa && l.emissao) || (v && v.emissao) || (l.emissao_certa && l.emissao) || '';
+  let validade = (usarScript && l.validade) || (v && v.validade) || l.validade || '';
+  if (['psicologica', 'teste_tiro'].includes(tipo) && !(usarScript && l.validade) && dataOk(emissao)) { // exame + 1 ano
+    const [a, m, d] = emissao.split('-'); validade = `${Number(a) + 1}-${m}-${m === '02' && d === '29' ? '28' : d}`;
+  }
+  return { tipo, emissao, validade, talvez: !emissao && l.emissao ? l.emissao : '', nome: v ? v.nome : '', cpfs: [...(l.cpfs || []), ...(v && v.cpf ? [v.cpf] : [])], texto: l.texto || '', ocr: !!l.ocr && !v };
 }
 
 // ---- De quem é ----
@@ -85,7 +112,7 @@ function nomeNoTexto(nome, texto) {
   return tem.filter(Boolean).length / p.length;
 }
 // 'sim' | 'nao' | 'indefinido'
-function dono(cliente, { cpfs = [], texto = '', nome = '' }) {
+function dono(cliente, { cpfs = [], texto = '', nome = '', ocr = false }) {
   const cpf = digitos(cliente.CPF);
   if (cpf.length === 11 && cpfs.some((c) => digitos(c) === cpf)) return 'sim';
   if (nome) {
@@ -93,7 +120,8 @@ function dono(cliente, { cpfs = [], texto = '', nome = '' }) {
     if (n >= 0.75) return 'sim';
     if (partes(nome).length >= 2) return 'nao';
   }
-  if (nomeNoTexto(cliente.Title, texto) >= 0.75) return 'sim';
+  const n = nomeNoTexto(cliente.Title, texto); if (n >= 0.75) return 'sim';
+  if (ocr && n > 0) return 'indefinido'; // foto com letra falhada e parte do nome: não dá para dizer que é de outro
   return cpfs.some((c) => digitos(c).length === 11) && texto.length > 200 ? 'nao' : 'indefinido';
 }
 
@@ -212,6 +240,42 @@ function nomeArquivo(pos, item, validade, detalhe) {
   let base = limparNome(item); if (base.length > 90) base = base.slice(0, 90).trim();
   return `${pos + 1} - ${base}${detalhe ? ` - ${limparNome(detalhe)}` : ''}${dataOk(validade) ? ` Val ${validade.split('-').reverse().join('-')}` : ''}.pdf`;
 }
+// ---- Nome do arquivo em "Recebidos Whatsapp": o script escreve, a Aria (ou uma pessoa) lê ----
+// "CNH Val 13-11-2028.jpg", "Conta de Luz - de outra pessoa Val 05-06-2026.pdf", "Comprovante de Pagamento - R$ 334,40 - 21-12-2026.pdf"
+const SEM_TIPO = 'Não identificado', NOME_MAX = 90; // o Windows não abre caminhos muito compridos
+const OUTRA = 'de outra pessoa', COM_ASS = 'com assinatura digital', SEM_ASS = 'sem assinatura digital';
+const ROTULOS = { 'Conta de Luz': 'residencia', 'Conta de Água': 'residencia', 'Conta de Internet': 'residencia', 'Conta de Telefone': 'residencia', IPTU: 'residencia',
+  CNH: 'identidade', RG: 'identidade', CIN: 'identidade', 'Carteira Profissional': 'identidade',
+  'Carteira de Trabalho': 'ocupacao', Contracheque: 'ocupacao', 'Contrato Social': 'ocupacao', MEI: 'ocupacao', 'Cartão CNPJ': 'ocupacao', 'Benefício do INSS': 'ocupacao', 'Imposto de Renda': 'ocupacao',
+  'Relatório de Faturamento': 'ocupacao', 'Nota de Produtor Rural': 'ocupacao', 'Cadastro de Produtor Rural': 'ocupacao',
+  'Agendamento de Pagamento': 'comprovante_pagamento', 'Nota Fiscal de Serviço': 'nota_fiscal_outra', 'Certidão de Casamento': 'certidao_civil', 'Certidão de Nascimento': 'certidao_civil',
+  'Foto comum (desprezar)': 'codigo_gov' };
+const LISTA_ROTULOS = [...Object.entries(TIPOS).filter(([k]) => k !== 'outro').map(([k, t]) => [t.nome, k]), ...Object.entries(ROTULOS)].map(([n, k]) => [chave(limparNome(n)), k]).sort((a, b) => b[0].length - a[0].length);
+const dataNoNome = (d) => d.split('-').reverse().join('-');
+const separar = (nome) => { const m = String(nome || '').match(/^(.*?)(\.[A-Za-z0-9]{2,5})?$/s); return [m[1], (m[2] || '').toLowerCase()]; };
+
+function nomeRecebido(leitura, cliente, nomeAtual, chegou) {
+  const [base, ext] = separar(nomeAtual), l = leitura, t = TIPOS[l.tipo];
+  if (!['pdf', 'foto'].includes(l.formato)) return nomeAtual;
+  if (!t || l.tipo === 'outro') return chave(base).startsWith(chave(SEM_TIPO)) ? nomeAtual : `${SEM_TIPO} - ${limparNome(base)}`.slice(0, NOME_MAX - ext.length).trim() + ext;
+  const j = juntar(l, null), p = [l.rotulo || t.nome]; let fim = '';
+  if (l.detalhe) p.push(l.detalhe);
+  if (!t.info && !t.desprezar) {
+    if (!t.terceiro && cliente && dono(cliente, j) === 'nao') p.push(OUTRA);
+    if (t.assina) p.push((l.assinaturas || []).length ? COM_ASS : SEM_ASS);
+    const v = validadeDe(l.tipo, j).validade; if (v) fim = ` Val ${dataNoNome(v)}`;
+  } else {
+    const d = l.tipo === 'comprovante_pagamento' ? (dataOk(l.emissao) ? l.emissao : '') : t.desprezar || l.tipo === 'print_tela' ? chegou : ''; if (dataOk(d)) p.push(dataNoNome(d));
+  }
+  return limparNome(p.join(' - ')).slice(0, NOME_MAX - fim.length - ext.length).trim() + fim + ext;
+}
+// O contrário: o que o nome do arquivo diz. null = não está no nosso padrão.
+function lerNome(nome) {
+  const k = chave(separar(nome)[0]).replace(/^\d+ - /, ''); if (k.startsWith(chave(SEM_TIPO))) return null;
+  const r = LISTA_ROTULOS.find(([n]) => k === n || (k.startsWith(n) && /[^a-z0-9]/.test(k[n.length]))); if (!r) return null;
+  const v = k.match(/\bval (\d{2})-(\d{2})-(\d{4})/), validade = v ? `${v[3]}-${v[2]}-${v[1]}` : '';
+  return { tipo: r[1], validade: dataOk(validade) ? validade : '', outraPessoa: k.includes(OUTRA), assinado: /\bcom assinatura|\bassinad[oa]\b/.test(k) };
+}
 const nomePasta = (tipo, numero) => limparNome(numero ? `${limparNome(tipo)} - ${numero}` : tipo);
 // Pasta que já existe para este tipo e demanda (aceita jeitos parecidos de escrever).
 function pastaExistente(pastas, tipo, numero, outrosTipos = []) {
@@ -234,5 +298,5 @@ function statusAuto(atual, eraTodos, ficouTodos, marcou) {
   return null;
 }
 
-module.exports = { TIPOS, chave, semAcento, digitos, partes, validadeDe, dono, nomeNoTexto, checklistsAtuais, checklistDo, itensDoTipo, qualEndereco, alvosPossiveis, acharDestinos,
+module.exports = { TIPOS, SEM_TIPO, LISTA_ROTULOS, ROTULOS, juntar, nomeRecebido, lerNome, separar, chave, semAcento, digitos, partes, validadeDe, dono, nomeNoTexto, checklistsAtuais, checklistDo, itensDoTipo, qualEndereco, alvosPossiveis, acharDestinos,
   nomeArquivo, nomePasta, pastaExistente, limparNome, statusAuto, numeroD, dataOk, somarDias, hojeISO, br, lerJson, FECHADOS };

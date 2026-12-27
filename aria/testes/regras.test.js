@@ -86,3 +86,26 @@ test('antecedentes da Polícia Federal valem como a certidão federal do checkli
   assert.deepEqual(R.itensDoTipo('antecedentes_pf', ['Certidão da Justiça Federal', 'Certidão da Justiça Estadual', 'Certidão Polícia Civil'], {}), [0]);
   assert.deepEqual(R.itensDoTipo('antecedentes_pf', ['Certidão Justiça Federal', 'Antecedentes Polícia Federal'], {}), [1], 'se houver item próprio, vai nele');
 });
+
+test('nome do arquivo recebido: o que o script escreve, a Aria lê de volta', () => {
+  const c = { Title: 'Fulano de Tal da Silva', CPF: '11111111111' }, l = (x) => ({ formato: 'foto', cpfs: ['11111111111'], texto: '', assinaturas: [], ...x });
+  for (const k of Object.keys(R.TIPOS).filter((x) => x !== 'outro')) { const n = R.nomeRecebido(l({ tipo: k }), c, 'image-1.jpg', '2026-12-27'); assert.equal(R.lerNome(n).tipo, k, n); }
+  for (const [r, k] of Object.entries(R.ROTULOS)) assert.equal(R.lerNome(`${r}.pdf`).tipo, k);
+  assert.equal(R.nomeRecebido(l({ tipo: 'identidade', rotulo: 'CNH', validade: '2028-11-13' }), c, 'a.JPG'), 'CNH Val 13-11-2028.jpg');
+  const longo = R.nomeRecebido(l({ tipo: null }), c, 'x'.repeat(200) + '.pdf'); assert.ok(longo.length <= 90 && longo.endsWith('.pdf')); assert.equal(R.lerNome(longo), null);
+  assert.equal(R.nomeRecebido(l({ tipo: null }), c, 'Não identificado - a.jpg'), 'Não identificado - a.jpg'); assert.equal(R.lerNome('CNHs da equipe.pdf'), null);
+  assert.equal(R.nomeRecebido(l({ tipo: 'ocupacao', rotulo: 'Contracheque', emissao: '2026-12-01', emissao_certa: false }), c, 'a.pdf'), 'Contracheque.pdf', 'data incerta não vai para o nome');
+});
+
+test('foto falhada com parte do nome não vira "de outra pessoa"', () => {
+  const c = { Title: 'Fabiano Brezolin', CPF: '11111111111' }, x = { cpfs: ['22222222222'], texto: 'republica federativa brezolin '.repeat(12) };
+  assert.equal(R.dono(c, { ...x, ocr: true }), 'indefinido'); assert.equal(R.dono(c, x), 'nao'); assert.equal(R.dono(c, { ...x, texto: 'outra gente '.repeat(30), ocr: true }), 'nao');
+});
+
+test('rotina do Cowork: todo nome da lista e dos exemplos é entendido pela Aria', () => {
+  const t = require('fs').readFileSync(require('path').join(__dirname, '../documentos/rotina-cowork.md'), 'utf8');
+  const nomes = t.split('\n').find((x) => x.startsWith('CNH, RG')).split(', '); assert.ok(nomes.length > 50);
+  for (const n of nomes) assert.ok(R.lerNome(`${n} Val 01-02-2027 (2).pdf`), n);
+  assert.deepEqual(R.lerNome('Conta de Luz - de outra pessoa Val 05-06-2026.pdf'), { tipo: 'residencia', validade: '2026-06-05', outraPessoa: true, assinado: false });
+  assert.equal(R.lerNome('Anexo C - assinado Val 20-01-2027.jpg').assinado, true); assert.equal(R.lerNome('DSA - sem assinatura digital.pdf').assinado, false);
+});

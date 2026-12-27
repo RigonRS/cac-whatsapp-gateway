@@ -9,8 +9,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const VERSAO = '1';            // mudou o ler.py? Mude aqui para reler
-const PRAZO_MS = 120000;
+const VERSAO = '2';            // mudou o ler.py? Mude aqui para reler
+const PRAZO_MS = 180000;
 const LEGIVEL = /\.(pdf|jpe?g|png|heic|docx?)$/i;
 
 function criarLeitor({ db, python = process.env.ARIA_PYTHON || 'python3' }) {
@@ -53,26 +53,8 @@ function criarLeitor({ db, python = process.env.ARIA_PYTHON || 'python3' }) {
   const paraPdf = (buffer) => naVez(() => comArquivo(buffer, async (f, dir) => { const s = path.join(dir, 'saida.pdf'); await rodar(['pdf', f, s]); return fs.readFileSync(s); }));
   const imagens = (buffer, paginas = 3) => naVez(() => comArquivo(buffer, async (f, dir) => (await rodar(['imagens', f, dir, String(paginas)])).map((i) => ({ base64: fs.readFileSync(i.arquivo).toString('base64'), largura: i.largura, altura: i.altura }))));
 
-  // Primeira leitura assim que o arquivo chega pelo WhatsApp (só script), para o pedido sair rápido depois.
-  function adiantar({ bancoWhats, pastaMidia, intervalo = 60000 }) {
-    const guarda = db.prepare(`INSERT INTO config (chave, valor) VALUES ('adiantado_ate', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor`);
-    let rodando = false;
-    async function passo() {
-      if (rodando || !fs.existsSync(bancoWhats)) return; rodando = true;
-      try {
-        const c = db.prepare(`SELECT valor FROM config WHERE chave = 'adiantado_ate'`).get();
-        let ate = c ? Number(c.valor) : Math.floor(Date.now() / 1000) - 3 * 86400;
-        const w = new (require('better-sqlite3'))(bancoWhats, { readonly: true, fileMustExist: true });
-        let l; try { l = w.prepare(`SELECT ts, media_name, media_url FROM messages WHERE from_me = 0 AND saved_path IS NOT NULL AND media_url IS NOT NULL AND ts > ? ORDER BY ts LIMIT 10`).all(ate); } finally { w.close(); }
-        for (const m of l) {
-          const arq = path.join(pastaMidia, path.basename(decodeURIComponent(String(m.media_url).replace('/media/', '').split('?')[0])));
-          if (LEGIVEL.test(m.media_name || arq) && fs.existsSync(arq) && fs.statSync(arq).size < 25e6) { try { await ler(fs.readFileSync(arq)); } catch (e) { console.warn('[aria] leitura adiantada:', e.message); } }
-          guarda.run(String(m.ts));
-        }
-      } catch (e) { console.warn('[aria] leitura adiantada:', e.message); } finally { rodando = false; }
-    }
-    const t = setInterval(passo, intervalo); t.unref(); return passo;
-  }
-  return { ler, guardarVisao, paraPdf, imagens, adiantar, LEGIVEL };
+  // Leitura já feita, sem precisar do arquivo. null = nunca lido ou lido por uma versão antiga.
+  const jaLido = (hash) => { const x = hash && st.get(hash); return x && x.versao === VERSAO ? { hash, leitura: JSON.parse(x.leitura), visao: x.visao ? JSON.parse(x.visao) : null } : null; };
+  return { ler, jaLido, guardarVisao, paraPdf, imagens, LEGIVEL, VERSAO };
 }
 module.exports = { criarLeitor };

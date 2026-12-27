@@ -38,6 +38,9 @@ Tipos que confundem:
 - anexo_c: declaração de que não responde a inquérito ou processo criminal. dsa: declaração de segurança do acervo (cofre ou lugar seguro). declaracao_residencia: o próprio cliente declara onde mora ou morou. titular_endereco: o dono do imóvel declara que o cliente mora ou guarda acervo lá.
 - identidade: CNH, RG, CIN ou carteira profissional. ocupacao: contracheque, carteira de trabalho, CNPJ, MEI, contrato social, nota de produtor, benefício do INSS, declaração de trabalho.
 - psicologica: laudo de aptidão psicológica para arma. teste_tiro: comprovante de capacidade técnica. filiacao: declaração do clube de que é filiado. habitualidade: declaração do clube sobre treinos e competições.
+- declaracao_sem_arma: declara não ter arma no acervo. correcao_cr: formulário de retificação da validade do CR. segundo_endereco: declara não possuir segundo endereço.
+- car: Cadastro Ambiental Rural. comprovante_pagamento: Pix, boleto pago ou transferência. codigo_gov: tela com código de acesso do gov.br. print_tela: tela de conversa, e-mail ou site.
+- nota_fiscal: só de arma. nota_fiscal_outra: as demais. planilha_treino: lista de presença do estande.
 - gru: guia de recolhimento a pagar. gru_paga: comprovante de que foi paga.`;
 
 function criarOlhar({ api, gastos }) {

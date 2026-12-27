@@ -1,6 +1,7 @@
 // ============================================================
 // ARIA / DOCUMENTOS — do "Recebidos Whatsapp" até a pasta do processo e o checklist.
-//   conferir/organizar  lê o que chegou, separa o que é certo do que é dúvida e guarda
+//   conferir/organizar  vê a última remessa pelo nome que o script já pôs (arrumar.js) e guarda o que é certo
+//                       o Claude só olha um documento quando o usuário manda (olhar)
 //   decidir             o usuário resolve uma dúvida ("esse é do D066", "pode usar mesmo assim")
 //   desfazer            volta a última organização
 //   acompanhar          sem Claude: marca o checklist quando o processo é aberto depois
@@ -8,12 +9,13 @@
 // ============================================================
 const R = require('./regras');
 
-const DIAS_PADRAO = 30, MAX_POR_VEZ = 30, VISOES_JUNTAS = 3;
+const DIA = 86400000, REMESSA_DIAS = 2, DIAS_MAX = 30, MAX_POR_VEZ = 30, VISOES_JUNTAS = 3;
+const PODE_SER_LONGO = new Set(['guia', 'requerimento', 'habitualidade', 'car', 'residencia', 'simaf']); // mais de 5 páginas é normal
 // Documentos de uma arma, de uma taxa ou de um pedido só: nunca servem para dois processos ao mesmo tempo.
 const DE_UM_PROCESSO = new Set(['craf', 'nota_fiscal', 'gru', 'gru_paga', 'requerimento', 'termo_transferencia', 'autorizacao_caca']);
 const GRAU = /^(junior|jr|filho|neto|sobrinho|segundo)$/;
 
-function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Date.now }) {
+function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, arrumador, agora = Date.now }) {
   const hoje = () => R.hojeISO(agora());
   const stDoc = db.prepare('SELECT * FROM docs WHERE item_id = ?');
   const stSalvaDoc = db.prepare(`INSERT INTO docs (item_id, cliente_id, nome, hash, tipo, situacao, motivo, acao_id, ts) VALUES (@item_id, @cliente_id, @nome, @hash, @tipo, @situacao, @motivo, @acao_id, @ts)
@@ -62,16 +64,7 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
   }
 
   // ---------- O que chegou ----------
-  async function recebidos(pastas) {
-    const out = [];
-    for (const p of pastas) {
-      const r = (await graph.listarFilhos(p.id)).find((i) => i.folder && R.chave(i.name) === 'recebidos whatsapp'); if (!r) continue;
-      const itens = await graph.listarFilhos(r.id);
-      for (const s of itens.filter((i) => i.folder)) itens.push(...(await graph.listarFilhos(s.id)).filter((i) => i.file));
-      out.push(...itens.filter((i) => i.file && leitor.LEGIVEL.test(i.name)));
-    }
-    return out;
-  }
+  const recebidos = async (pastas) => { const out = []; for (const p of pastas) out.push(...await arrumador.arquivos(p.id)); return out; };
 
   // ---------- Julgamento de um documento ----------
   function precisaOlhar(l, cliente) {
@@ -82,23 +75,17 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     if (R.validadeDe(l.tipo, l).falta) return true;
     return !t.terceiro && R.dono(cliente, l) === 'indefinido';
   }
-  // Junta o que o script leu com o que o Claude viu. Texto de verdade (não OCR) tem a última palavra.
-  function juntar(l, v, over) {
-    const usarScript = l.certo && l.tipo;
-    const tipo = over.tipo || (usarScript ? l.tipo : (v ? v.tipo : l.tipo));
-    const emissao = over.emissao || (usarScript && l.emissao_certa && l.emissao) || (v && v.emissao) || l.emissao || '';
-    let validade = (usarScript && l.validade) || (v && v.validade) || l.validade || '';
-    if (['psicologica', 'teste_tiro'].includes(tipo) && !(usarScript && l.validade) && R.dataOk(emissao)) { // exame + 1 ano
-      const [a, m, d] = emissao.split('-'); validade = `${Number(a) + 1}-${m}-${m === '02' && d === '29' ? '28' : d}`;
-    }
-    return { tipo, emissao, validade, nome: v ? v.nome : '', cpfs: [...(l.cpfs || []), ...(v && v.cpf ? [v.cpf] : [])], texto: l.texto || '' };
-  }
   function julgar(cliente, doc, possiveis, over = {}) {
-    const l = doc.leitura, v = doc.visao, j = juntar(l, v, over);
+    // Arquivo que uma pessoa renomeou no nosso padrão: vale o nome.
+    const pn = doc.pessoa && !over.tipo ? R.lerNome(doc.nome) : null;
+    if (pn) over = { ...over, tipo: pn.tipo, ...(pn.validade && !over.validade ? { validade: pn.validade } : {}) };
+    const l = doc.leitura, v = doc.visao, j = R.juntar(l, v, over);
     const t = R.TIPOS[j.tipo], problemas = [], avisos = [];
     if (l.formato === 'word') problemas.push('é um arquivo do Word: peça em PDF ou salve em PDF');
     else if (l.formato === 'outro') problemas.push('o formato do arquivo não abre aqui');
     if (v && v.tipo === 'nao_documento' && !over.tipo && !over.item) return { ...j, ignorar: true };
+    if (t && t.desprezar) return { ...j, ignorar: true };
+    if (!t && !v && !over.item && !problemas.length) return { ...j, naoIdentificado: true, comSenha: (l.avisos || []).some((x) => /password/i.test(x)), problemas: ['o script não reconheceu'], opcoes: [], avisos, alvos: [] };
     if (!problemas.length && (!t || j.tipo === 'outro') && !over.item) problemas.push(doc.motivo ? `não identifiquei: ${doc.motivo}` : 'não consegui identificar o que é');
     if (v && !v.legivel) problemas.push('está cortado ou difícil de ler');
     if (v && v.varios) problemas.push('tem documentos diferentes no mesmo arquivo');
@@ -106,7 +93,7 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     // De quem é
     const enderecoTerceiro = j.tipo === 'residencia' && (cliente.NaoTitularEndereco1 === 'sim' || cliente.NaoTitularEndereco2 === 'sim');
     if (t && !t.terceiro && j.tipo !== 'outro') {
-      const d = R.dono(cliente, j);
+      const d = pn ? (pn.outraPessoa ? 'nao' : 'sim') : R.dono(cliente, j);
       if (d === 'nao') (enderecoTerceiro ? avisos : problemas).push(`está no nome de ${j.nome || 'outra pessoa'}`);
       else if (d === 'indefinido') problemas.push('não achei o nome nem o CPF do cliente nele');
     }
@@ -114,7 +101,9 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     let val = { validade: null };
     if (t) {
       val = over.validade ? { validade: over.validade } : R.validadeDe(j.tipo, j);
-      if (val.falta) problemas.push(`não achei ${val.falta}`);
+      if (val.falta) problemas.push(`não achei ${val.falta}${j.talvez ? ` (talvez ${R.br(j.talvez)}: confirme)` : ''}`);
+      if (val.validade && l.ocr && !v && !pn && !over.validade && !over.emissao) avisos.push('a data foi lida de uma foto: confira');
+      if (l.paginas > 5 && !v && !pn && !PODE_SER_LONGO.has(j.tipo)) problemas.push(`tem ${l.paginas} páginas: pode ter documentos diferentes juntos`);
       if (val.validade && val.validade < hoje()) problemas.push(`venceu em ${R.br(val.validade)}`);
       else if (val.validade && val.validade <= R.somarDias(hoje(), 7)) avisos.push(`vence em ${R.br(val.validade)}`);
       if (R.dataOk(j.emissao) && j.emissao > R.somarDias(hoje(), 1)) problemas.push(`a data (${R.br(j.emissao)}) está no futuro`);
@@ -123,8 +112,9 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     const dig = l.assinaturas || []; let assinatura = null;
     if (dig.length) assinatura = `digital de ${dig.map((a) => a.nome + (a.data ? ` em ${R.br(a.data)}` : '')).join(' e ')}`;
     else if (v && v.assinatura !== 'nenhuma') assinatura = v.assinatura === 'digital' ? 'digital, só a imagem dela (confira o arquivo original)' : 'à mão';
+    if (!assinatura && pn && pn.assinado) assinatura = 'conferida por quem renomeou o arquivo';
     if (t && t.assina) {
-      if (!assinatura) problemas.push('está sem assinatura');
+      if (!assinatura) problemas.push(v ? 'está sem assinatura' : 'não tem assinatura digital: veja se foi assinado à mão');
       else if (dig.length && !dig.some((a) => a.cpf === R.digitos(cliente.CPF) || R.nomeNoTexto(cliente.Title, a.nome) >= 0.75)) problemas.push(`foi assinado por ${dig[0].nome || 'outra pessoa'}, não pelo cliente`);
     }
 
@@ -154,8 +144,10 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
         alvos.forEach((a) => opcoes.push(rotulo(a, a.pos))); alvos = [];
         problemas.push('mais de um processo pede esse documento, e cada um tem o seu');
       } else if (!alvos.length) {
+        // Nenhum checklist em aberto pede: não é problema, só informação.
+        if (!d.jaMarcados.length) return { ...j, validade: val.validade, assinatura, problemas: [], avisos: problemas.filter((p) => !/confira|confirme|veja se/.test(p)), alvos: [], opcoes: [], nivel: null, tambem: [], semUso: true };
         d.jaMarcados.forEach((a) => opcoes.push(rotulo(a, a.pos)));
-        problemas.push(d.jaMarcados.length ? 'esse item já está marcado no checklist' : 'nenhum processo, demanda ou orçamento em aberto pede esse documento');
+        problemas.push('esse item já está marcado no checklist');
       }
     }
     // CRAF e nota fiscal são de uma arma: confere o número de série e não dá baixa se o processo tem várias armas.
@@ -173,23 +165,25 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     return R.alvosPossiveis({ cliente, processos: dados.lista('processos'), demandas: dados.lista('demandas'), orcamentos: dados.lista('orcamentos'), checklists: R.checklistsAtuais(dados.valor('checklists_config')) });
   }
 
-  async function carregar(cliente, itens, ctx) {
+  // olhar = o usuário mandou o Claude ver (gasta crédito). Sem isso, só o script.
+  async function carregar(cliente, itens, ctx, { olhar: pago = false, mudarNome = true } = {}) {
     const docs = []; let n = 0;
     for (const item of itens) {
       if (ctx.sinal && ctx.sinal.aborted) throw Object.assign(new Error('cancelado'), { name: 'AbortError' });
-      ctx.avisar('andamento', { texto: `Lendo documento ${++n} de ${itens.length}` });
-      const d = { item };
-      try { d.buffer = await graph.baixarArquivo(item.id); Object.assign(d, await leitor.ler(d.buffer)); }
-      catch (e) { d.leitura = { formato: 'outro', assinaturas: [], cpfs: [] }; d.motivo = 'não consegui abrir o arquivo'; d.falhou = true; }
+      ctx.avisar('andamento', { texto: `Vendo arquivo ${++n} de ${itens.length}` });
+      const d = { item, nome: item.name };
+      try { Object.assign(d, await arrumador.um(cliente, item, { mudarNome })); }
+      catch (e) { console.warn('[aria] ler documento:', e.message); d.leitura = { formato: 'outro', assinaturas: [], cpfs: [] }; d.motivo = 'não consegui abrir o arquivo'; d.falhou = true; }
       docs.push(d);
     }
-    const fila = docs.filter((d) => !d.falhou && !d.visao && precisaOlhar(d.leitura, cliente)); const total = fila.length; let feitos = 0;
+    if (!pago) return docs;
+    const fila = docs.filter((d) => !d.falhou && !d.visao && !(R.TIPOS[d.leitura.tipo] || {}).info && !(R.TIPOS[d.leitura.tipo] || {}).desprezar && precisaOlhar(d.leitura, cliente)); const total = fila.length; let feitos = 0;
     const operario = async () => {
       while (fila.length) {
         const d = fila.shift();
         if (ctx.sinal && ctx.sinal.aborted) throw Object.assign(new Error('cancelado'), { name: 'AbortError' });
-        ctx.avisar('andamento', { texto: `Conferindo ${++feitos} de ${total}` });
-        let imgs; try { imgs = await leitor.imagens(d.buffer); } catch (e) { d.motivo = 'não consegui abrir as páginas'; continue; }
+        ctx.avisar('andamento', { texto: `Olhando ${++feitos} de ${total}` });
+        let imgs; try { imgs = await leitor.imagens(await conteudo(d)); } catch (e) { d.motivo = 'não consegui abrir as páginas'; continue; }
         const r = await olhar.olhar({ imagens: imgs, leitura: d.leitura, pedidoId: ctx.pedidoId, sinal: ctx.sinal });
         if (r.visao) { d.visao = r.visao; leitor.guardarVisao(d.hash, r.visao); } else d.motivo = r.motivo;
       }
@@ -197,6 +191,7 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     await Promise.all(Array.from({ length: VISOES_JUNTAS }, operario));
     return docs;
   }
+  const conteudo = async (d) => d.buffer || (d.buffer = await graph.baixarArquivo(d.item.id)); // só baixa quando precisa
 
   // ---------- Guardar nas pastas ----------
   const nomeTipo = (t) => (R.TIPOS[t] || R.TIPOS.outro).nome;
@@ -213,7 +208,7 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
       const out = { doc: d, arquivos: [] }; const porPasta = new Map();
       for (const a of d.j.alvos) { const k = `${a.tipo}|${a.numero}`; if (!porPasta.has(k)) porPasta.set(k, []); porPasta.get(k).push(a); }
       try {
-        const pdf = d.leitura.formato === 'foto' ? await leitor.paraPdf(d.buffer) : d.buffer;
+        const pdf = d.leitura.formato === 'foto' ? await leitor.paraPdf(await conteudo(d)) : await conteudo(d);
         for (const [k, alvos] of porPasta) {
           const a = alvos[0];
           if (!pastas.has(k)) {
@@ -287,8 +282,8 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
   }
 
   // ---------- Resposta para o Claude (e para a tela) ----------
-  const linhaDuvida = (d) => ({ documento: d.id, arquivo: d.item.name, parece: d.j.tipo && d.j.tipo !== 'outro' ? nomeTipo(d.j.tipo) : undefined, problema: d.j.problemas.join('; '), ...(d.j.opcoes.length ? { opcoes: d.j.opcoes.slice(0, 6) } : {}) });
-  const linhaCerta = (d) => ({ arquivo_recebido: d.item.name, documento: nomeTipo(d.j.tipo), validade: d.j.validade ? R.br(d.j.validade) : undefined, assinatura: d.j.assinatura || undefined,
+  const linhaDuvida = (d) => ({ documento: d.id, arquivo: d.nome, parece: d.j.tipo && d.j.tipo !== 'outro' ? nomeTipo(d.j.tipo) : undefined, problema: d.j.problemas.join('; '), ...(d.j.opcoes.length ? { opcoes: d.j.opcoes.slice(0, 6) } : {}) });
+  const linhaCerta = (d) => ({ arquivo_recebido: d.nome, documento: nomeTipo(d.j.tipo), validade: d.j.validade ? R.br(d.j.validade) : undefined, assinatura: d.j.assinatura || undefined,
     destino: d.j.alvos.map((a) => (a.numero ? `${a.tipo} (${a.numero})` : a.tipo)), ...(d.j.avisos.length ? { atencao: d.j.avisos.join('; ') } : {}), ...(d.j.tambem.length ? { tambem_serve_para: d.j.tambem } : {}) });
   function avisosDeNivel(docs) {
     const a = new Set();
@@ -326,28 +321,32 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     ctx.avisar('andamento', { texto: 'Abrindo a pasta do cliente' });
     const m = await pastaMae(cliente, op.pasta);
     if (m.pergunta) return { cliente: cliente.Title, id: `id:${cliente.id}`, precisa_escolher_pasta: m.pergunta, instrucao: 'Pergunte qual pasta usar (ou se pode criar) e chame de novo informando "pasta". Nada foi feito ainda.' };
-    const todos = await recebidos(m.de), corte = agora() - (op.dias || DIAS_PADRAO) * 86400000;
+    const criado = (i) => Date.parse(i.createdDateTime || i.lastModifiedDateTime);
     const resolvido = (i) => { const d = stDoc.get(i.id); return d && ['organizado', 'ignorado', 'repetido'].includes(d.situacao); };
-    const abertos = todos.filter((i) => !resolvido(i)).sort((a, b) => Date.parse(b.createdDateTime || b.lastModifiedDateTime) - Date.parse(a.createdDateTime || a.lastModifiedDateTime));
-    const novos = abertos.filter((i) => Date.parse(i.createdDateTime || i.lastModifiedDateTime) >= corte || stDoc.get(i.id));
-    const vez = novos.slice(0, MAX_POR_VEZ), antigos = abertos.length - novos.length;
-    const extra = { ...(novos.length > vez.length ? { ficaram_para_a_proxima: novos.length - vez.length } : {}), ...(antigos ? { arquivos_antigos_nao_conferidos: `${antigos} com mais de ${op.dias || DIAS_PADRAO} dias` } : {}) };
+    const abertos = (await recebidos(m.de)).filter((i) => !resolvido(i)).sort((a, b) => criado(b) - criado(a));
+    // Só a última remessa: o que chegou junto com o arquivo mais novo. Mais antigos, só se pedirem.
+    const corte = op.dias ? agora() - op.dias * DIA : Math.max(agora() - DIAS_MAX * DIA, abertos.length ? criado(abertos[0]) - REMESSA_DIAS * DIA : 0);
+    const novos = abertos.filter((i) => criado(i) >= corte), vez = novos.slice(0, MAX_POR_VEZ), antigos = abertos.length - novos.length;
+    const extra = { ...(novos.length > vez.length ? { ficaram_para_a_proxima: novos.length - vez.length } : {}), ...(antigos ? { arquivos_anteriores_nao_vistos: antigos } : {}) };
     if (!vez.length) return { cliente: cliente.Title, id: `id:${cliente.id}`, resultado: 'Nenhum documento novo para conferir.', ...extra, ainda_falta: faltando(cliente) };
 
-    const docs = await carregar(cliente, vez, ctx);
+    const docs = await carregar(cliente, vez, ctx, { olhar: op.olhar, mudarNome: !op.soConferir });
     const possiveis = possiveisDe(cliente), vistos = new Set(db.prepare(`SELECT hash FROM docs WHERE cliente_id = ? AND situacao = 'organizado'`).all(String(cliente.id)).map((d) => d.hash));
-    const prontos = [], duvidas = []; let ignorados = 0, repetidos = 0;
+    const prontos = [], duvidas = [], semTipo = [], semUso = []; let ignorados = 0, repetidos = 0;
     for (const d of docs) {
-      const reg = { item_id: d.item.id, cliente_id: String(cliente.id), nome: d.item.name, hash: d.hash };
+      const reg = { item_id: d.item.id, cliente_id: String(cliente.id), nome: d.nome, hash: d.hash };
       if (d.hash && vistos.has(d.hash)) { repetidos++; if (!op.soConferir) salvarDoc({ ...reg, situacao: 'repetido' }); continue; }
       if (d.hash) vistos.add(d.hash);
       d.j = julgar(cliente, d, possiveis);
       if (d.j.ignorar) { ignorados++; if (!op.soConferir) salvarDoc({ ...reg, situacao: 'ignorado', motivo: 'não é documento' }); continue; }
+      if (d.j.semUso) { d.id = salvarDoc({ ...reg, tipo: d.j.tipo, situacao: 'sem_uso', motivo: 'nenhum checklist pede' }); semUso.push(d); continue; }
+      if (d.j.naoIdentificado) { d.id = salvarDoc({ ...reg, situacao: 'duvida', motivo: 'não identificado' }); semTipo.push(d); continue; }
       const antes = stDoc.get(d.item.id);
       if (antes && antes.situacao === 'desfeito') d.j.problemas.unshift('você desfez a organização dele: diga para onde vai');
       if (d.j.problemas.length) { d.id = salvarDoc({ ...reg, tipo: d.j.tipo, situacao: antes && antes.situacao === 'desfeito' ? 'desfeito' : 'duvida', motivo: d.j.problemas.join('; ') }); duvidas.push(d); } else prontos.push(d);
     }
-    const resto = { ...(duvidas.length ? { duvidas: duvidas.map(linhaDuvida) } : {}), ...(ignorados ? { fotos_que_nao_sao_documentos: ignorados } : {}), ...(repetidos ? { arquivos_repetidos: repetidos } : {}), ...extra };
+    const resto = { ...(duvidas.length ? { duvidas: duvidas.map(linhaDuvida) } : {}), ...(semTipo.length ? { nao_identificados: semTipo.map((d) => ({ documento: d.id, arquivo: d.nome, ...(d.j.comSenha ? { motivo: 'o PDF pede senha' } : {}) })) } : {}),
+      ...(semUso.length ? { recebidos_que_nenhum_checklist_pede: semUso.map((d) => ({ documento: d.id, arquivo: d.nome, ...(d.j.avisos.length ? { atencao: d.j.avisos.join('; ') } : {}) })) } : {}), ...(ignorados ? { desprezados: ignorados } : {}), ...(repetidos ? { arquivos_repetidos: repetidos } : {}), ...extra };
     if (op.soConferir) return { cliente: cliente.Title, id: `id:${cliente.id}`, so_conferencia: 'Nada foi guardado nem marcado.', prontos_para_organizar: prontos.map(linhaCerta), avisos: avisosDeNivel(prontos), ...resto, ainda_falta: faltando(cliente) };
     if (!prontos.length) return { cliente: cliente.Title, id: `id:${cliente.id}`, organizados: 'nenhum', ...resto, ainda_falta: faltando(cliente) };
     return finalizar(cliente, m.pasta, prontos, ctx, resto);
@@ -362,10 +361,12 @@ function criarDocumentos({ db, graph, dados, leitor, olhar, gravador, agora = Da
     for (const k of ['emissao', 'validade']) if (op[k] && !R.dataOk(op[k])) return { erro: `Data inválida em ${k}. Use AAAA-MM-DD.` };
     const item = await graph.itemPorId(reg.item_id); if (!item) return { erro: 'O arquivo original não está mais na pasta.' };
     const m = await pastaMae(cliente); if (m.pergunta) return { precisa_escolher_pasta: m.pergunta };
-    const [d] = await carregar(cliente, [item], ctx); d.id = reg.id;
+    const [d] = await carregar(cliente, [item], ctx, { olhar: op.olhar }); d.id = reg.id;
     if (d.falhou) return { erro: 'Não consegui abrir o arquivo agora. Tente de novo.' };
     d.j = julgar(cliente, d, possiveisDe(cliente), op);
-    if (d.j.ignorar) return { erro: 'Isso parece ser uma foto comum. Diga que documento é.' };
+    if (d.j.ignorar) return { erro: 'Isso não parece ser um documento. Diga o que é, se for.' };
+    if (d.j.naoIdentificado) return { nao_identificado: d.nome, ...(d.motivo ? { motivo: d.motivo } : {}), instrucao: 'Pergunte que documento é.' };
+    if (d.j.semUso) return { documento: d.nome, resultado: 'Nenhum processo, demanda ou orçamento em aberto pede esse documento.', ...(d.j.avisos.length ? { atencao: d.j.avisos.join('; ') } : {}), instrucao: 'Se o usuário quiser guardar mesmo assim, pergunte o destino e o item.' };
     const semDestino = !d.j.alvos.length || ['word', 'outro'].includes(d.leitura.formato);
     if (d.j.problemas.length && (semDestino || !op.mesmoAssim)) return { nao_organizado: linhaDuvida(d), instrucao: semDestino ? 'Pergunte para onde vai.' : 'Se o usuário já confirmou que é para usar assim, chame de novo com mesmo_assim.' };
     return finalizar(cliente, m.pasta, [d], ctx, d.j.problemas.length ? { usado_mesmo_assim: d.j.problemas.join('; ') } : {});

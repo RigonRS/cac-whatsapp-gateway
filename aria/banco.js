@@ -86,13 +86,21 @@ function abrirBanco(caminho) {
       visao TEXT,                        -- resultado do Claude, quando precisou
       ts INTEGER NOT NULL
     );
+    -- Arquivos de "Recebidos Whatsapp" já lidos e renomeados pelo script. nome_original permite voltar atrás.
+    CREATE TABLE IF NOT EXISTS arrumados (
+      item_id TEXT PRIMARY KEY,
+      ctag TEXT, hash TEXT, versao TEXT,
+      cliente_id TEXT,
+      nome_original TEXT, nome TEXT,
+      ts INTEGER NOT NULL
+    );
     -- Um registro por arquivo recebido do cliente.
     CREATE TABLE IF NOT EXISTS docs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id TEXT NOT NULL UNIQUE,      -- arquivo original, em "Recebidos Whatsapp"
       cliente_id TEXT NOT NULL,
       nome TEXT, hash TEXT, tipo TEXT,
-      situacao TEXT NOT NULL,            -- organizado | duvida | ignorado | repetido | desfeito
+      situacao TEXT NOT NULL,            -- organizado | duvida | sem_uso | ignorado | repetido | desfeito
       motivo TEXT,
       acao_id INTEGER,
       ts INTEGER NOT NULL
@@ -106,6 +114,21 @@ function abrirBanco(caminho) {
       passos TEXT NOT NULL,
       ts INTEGER NOT NULL
     );
+    -- Comprovantes de clientes que caíram numa conta do escritório, reconhecidos pelo script.
+    CREATE TABLE IF NOT EXISTS pagamentos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      hash TEXT NOT NULL UNIQUE,         -- o mesmo arquivo enviado duas vezes conta uma vez só
+      item_id TEXT, arquivo TEXT,
+      cliente_id TEXT, pasta TEXT,
+      valor REAL NOT NULL, data TEXT, data_certa INTEGER,
+      banco TEXT, conta TEXT, pagador TEXT, transacao TEXT, agendado INTEGER DEFAULT 0,
+      situacao TEXT NOT NULL,            -- novo | registrado | ja_estava | ignorado
+      avisar INTEGER DEFAULT 0,          -- 1 = acabou de chegar e ainda não foi para o sino
+      mostrado TEXT,                     -- pedido em que apareceu: só registra num pedido seguinte
+      feito TEXT,                        -- o que foi gravado e como estava antes, para desfazer
+      quem TEXT, ts INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pagamentos ON pagamentos(situacao, cliente_id);
     -- Onde cada documento entrou. marcado = 0 em demanda/orçamento espera o processo ser aberto.
     CREATE TABLE IF NOT EXISTS entregas (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

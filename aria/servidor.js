@@ -22,6 +22,8 @@ const { criarLeitor } = require('./documentos/leitor');
 const { criarOlhar } = require('./documentos/olhar');
 const { criarGravador } = require('./documentos/gravar');
 const { criarDocumentos } = require('./documentos/documentos');
+const { criarArrumador } = require('./documentos/arrumar');
+const { criarPagamentos } = require('./pagamentos');
 const { criarAvisos } = require('./avisos');
 const { atalho, abrirPerfil } = require('./acoes-tela');
 
@@ -71,9 +73,11 @@ function criarApp(op = {}) {
   const claude = op.cliente || ligarClaude();
   const leitor = op.leitor || criarLeitor({ db });
   const gravador = criarGravador({ db, graph });
-  const documentos = criarDocumentos({ db, graph, dados, leitor, gravador, olhar: criarOlhar({ api: claude, gastos }) });
+  const pagamentos = criarPagamentos({ db, dados, gravador });
+  const arrumador = criarArrumador({ db, graph, dados, leitor, aoLer: pagamentos.anotar });
+  const documentos = criarDocumentos({ db, graph, dados, leitor, gravador, arrumador, olhar: criarOlhar({ api: claude, gastos }) });
   const avisos = op.avisos || criarAvisos();
-  const ferramentas = criarFerramentas({ consultas, nomes, memoria, documentos });
+  const ferramentas = criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos });
   const cerebro = criarCerebro({ db, gastos, ferramentas, memoria, cliente: claude });
   const requireAuth = op.requireAuth || require('../auth').requireAuth;
 
@@ -157,7 +161,7 @@ function criarApp(op = {}) {
       if (frases && situacao !== 'cancelado') frases.fim();
       stFim.run(situacao, falado.trim(), Date.now(), id);
       if (rodando.get(usuario) && rodando.get(usuario).id === id) rodando.delete(usuario);
-      avisar('custo', gastos.resumo(id));
+      avisar('custo', gastos.resumo(id)); avisar('pagamentos', { n: pagamentos.quantos() });
       avisar('fim', { situacao });
       // Organização longa com a página fechada: o resumo vai para o grupo de informativos.
       if (demorado && !aberto && situacao !== 'cancelado') avisos.mandar(usuario, falado.split(/\n\s*-{2,}\s*\n/)[0].trim()).catch((e) => console.warn('[aria] aviso no WhatsApp:', e.message));
@@ -190,7 +194,7 @@ function criarApp(op = {}) {
     const c = db.prepare('SELECT id FROM conversas WHERE usuario = ? AND encerrada = 0 ORDER BY id DESC LIMIT 1').get(q.atendente);
     const hist = c ? db.prepare(`SELECT p.id, p.texto, p.resposta, p.situacao, p.ts, COALESCE((SELECT SUM(brl) FROM gastos g WHERE g.pedido_id = p.id), 0) AS custo
       FROM pedidos p WHERE p.usuario = ? AND p.ts >= (SELECT criada FROM conversas WHERE id = ?) - 5000 ORDER BY p.ts DESC LIMIT 12`).all(q.atendente, c.id).reverse() : [];
-    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, ...(app.locals.disco >= 80 ? { disco: app.locals.disco } : {}), historico: hist, ocupado: rodando.has(q.atendente) });
+    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, pagamentos: pagamentos.quantos(), ...(app.locals.disco >= 80 ? { disco: app.locals.disco } : {}), historico: hist, ocupado: rodando.has(q.atendente) });
   });
 
   // ---- Ouvir (Azure Speech) ----
@@ -221,7 +225,7 @@ function criarApp(op = {}) {
   r.use((q, s) => s.status(404).json({ error: 'Não existe.' }));
   app.use((e, q, s, next) => { if (s.headersSent) return next(e); s.status(e.status || 500).json({ error: e.status === 400 ? 'Pedido inválido.' : 'Erro no servidor da Aria.' }); });
 
-  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro, leitor, gravador, documentos };
+  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro, leitor, gravador, documentos, pagamentos, arrumador };
 }
 
 if (require.main === module) {
@@ -233,8 +237,9 @@ if (require.main === module) {
     .then(() => a.gravador.descobrirModo()).then((m) => console.log(`[aria] gravação com conferência: ${m}`)).catch((e) => console.warn('[aria] teste de gravação:', e.message));
   // Tarefas de fundo: só script, nunca o Claude.
   const DADOS = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
-  a.leitor.adiantar({ bancoWhats: process.env.DB_PATH || path.join(DADOS, 'cac-wa.db'), pastaMidia: path.join(DADOS, 'media') });
+  a.arrumador.iniciar(process.env.DB_PATH || path.join(DADOS, 'cac-wa.db'));
   setInterval(() => a.documentos.acompanhar().then((n) => { if (n) console.log(`[aria] ${n} documento(s) marcados em processos abertos depois`); }).catch((e) => console.warn('[aria] acompanhar:', e.message)), 5 * 60000);
+  setInterval(() => a.pagamentos.avisar().then((n) => { if (n) console.log(`[aria] ${n} pagamento(s) avisado(s) no sino`); }).catch((e) => console.warn('[aria] avisar pagamento:', e.message)), 60000);
   const disco = () => fs.promises.statfs(DADOS).then((d) => { const p = Math.round(100 - d.bavail / d.blocks * 100); if (p >= 80) console.warn(`[aria] ATENÇÃO: disco do servidor ${p}% cheio`); a.app.locals.disco = p; }).catch(() => {});
   disco(); setInterval(disco, 6 * 3600000);
 }

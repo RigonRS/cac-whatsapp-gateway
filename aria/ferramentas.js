@@ -4,6 +4,7 @@
 // A lista é fixa e na mesma ordem: assim ela fica no cache e quase não custa.
 // ============================================================
 const { TIPOS } = require('./documentos/regras');
+const { BANCOS } = require('./pagamentos');
 const { ACOES, PAGINAS, abrirPagina, abrirPerfil, noPerfil } = require('./acoes-tela');
 
 const CLIENTE = { type: 'string', description: 'Nome como foi dito (pode estar mal escrito), CPF, ou "id:NN" quando já souber o id.' };
@@ -15,6 +16,7 @@ const ASSUNTOS = {
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const txt = (description, extra) => ({ type: 'string', description, ...extra });
 
+const OLHAR = { type: 'boolean', description: 'true = você olha a imagem do documento, o que GASTA CRÉDITO. Só quando o usuário mandar olhar.' };
 const DEFINICOES = [
   { name: 'ficha_do_cliente',
     description: 'Busca dados de UM cliente. Peça de uma vez todos os assuntos de que precisar: processos; armas; documentos (CRAF e guias de tráfego, com validade); ibama (CTF e SIMAF); orcamentos; pagamentos (recebido e a receber); acervo (quantas armas ainda cabem em cada acervo); cadastro (CPF, endereço, contato, CR e demais dados).',
@@ -61,9 +63,10 @@ const DEFINICOES = [
   { name: 'lembrar_regra', description: 'Guarda para sempre uma regra ou preferência. Use só quando o usuário pedir para lembrar ou confirmar que vale sempre.',
     input_schema: obj({ regra: txt('A regra, em uma frase clara'), cliente: { ...CLIENTE, description: 'Só se a regra vale para um cliente específico.' } }, ['regra']) },
   { name: 'esquecer_regra', description: 'Apaga uma regra guardada, pelo número dela.', input_schema: obj({ numero: { type: 'integer' } }, ['numero']) },
-  { name: 'organizar_documentos', description: 'Confere o que o cliente mandou pelo WhatsApp e organiza: identifica, vê de quem é, validade e assinatura, guarda com o nome certo na pasta do processo e marca o checklist. O que tiver problema volta em "duvidas" e não é guardado. Pode levar alguns minutos.',
+  { name: 'organizar_documentos', description: 'Confere a última remessa que o cliente mandou pelo WhatsApp e organiza: vê de quem é, validade e assinatura, guarda com o nome certo na pasta do processo e marca o checklist. Usa a leitura que o script já fez, sem custo. O que tiver problema volta em "duvidas" e não é guardado.',
     input_schema: obj({ cliente: CLIENTE, so_conferir: { type: 'boolean', description: 'true = só mostra o que faria, sem guardar nem marcar nada. Use quando pedirem para ver, conferir ou testar.' },
-      dias: { type: 'integer', description: 'Só se pedirem documentos mais antigos. Padrão: últimos 30 dias.' },
+      dias: { type: 'integer', description: 'Só se pedirem documentos mais antigos: quantos dias para trás.' },
+      olhar: OLHAR,
       pasta: txt('Só depois de perguntar: nome da pasta escolhida, ou "criar" se autorizaram criar.') }, ['cliente']) },
   { name: 'decidir_documento', description: 'Resolve uma dúvida de organizar_documentos, depois que o usuário respondeu. Informe só o que ele disse.',
     input_schema: obj({ documento: { type: 'integer', description: 'Número que veio na dúvida' }, ignorar: { type: 'boolean', description: 'true = não usar esse arquivo' },
@@ -71,8 +74,20 @@ const DEFINICOES = [
       destino: txt('Processo escolhido: o "destino" que veio nas opções, o número da demanda (D066) ou o tipo do processo'),
       item: txt('Nome do item do checklist, como veio nas opções'),
       emissao: txt('Data de emissão informada pelo usuário, AAAA-MM-DD'), validade: txt('Data de validade informada pelo usuário, AAAA-MM-DD'),
+      olhar: OLHAR,
       mesmo_assim: { type: 'boolean', description: 'true só se o usuário, sabendo do problema, mandou usar assim mesmo.' } }, ['documento']) },
   { name: 'desfazer_organizacao', description: 'Desfaz a última organização de documentos feita por este usuário: tira as cópias das pastas e desmarca o checklist. Só quando ele pedir.', input_schema: obj({}) },
+  { name: 'pagamentos_recebidos', description: 'Comprovantes de clientes que caíram nas contas do escritório e ainda não foram registrados, reconhecidos pelo script sem custo. Cada um vem comparado com os orçamentos em aberto (à vista com 5%, valor cheio, parcela) e com a sugestão do que fazer.',
+    input_schema: obj({ cliente: CLIENTE }) },
+  { name: 'registrar_pagamento', description: 'Grava o pagamento no orçamento e aprova o orçamento (criando a demanda), DEPOIS que o usuário respondeu que pode. avista_5 = valor à vista com 5% de desconto; avista = valor cheio; integral = o usuário aceitou um valor diferente como pagamento total; parcelado = é a entrada ou a 1ª parcela; parcela = parcela de um orçamento já parcelado; ignorar = não é de orçamento.',
+    input_schema: obj({ pagamento: { type: 'integer', description: 'Número do pagamento na lista' },
+      acao: txt('O que o usuário autorizou', { enum: ['avista_5', 'avista', 'integral', 'parcelado', 'parcela', 'ignorar'] }),
+      orcamentos: { type: 'array', items: { type: 'string' }, description: 'Número do orçamento, ex.: ["O048"]. Mais de um só quando o valor é a soma deles.' },
+      vezes: { type: 'integer', description: 'Só parcelado: quantas parcelas (com entrada, quantas além dela)' }, entrada: { type: 'boolean', description: 'Só parcelado: true = este valor é a entrada; false = é a 1ª parcela' },
+      vencimento: txt('Só parcelado: vencimento da 1ª parcela, AAAA-MM-DD'), parcela: { type: 'integer', description: 'Só parcela: qual delas, se o usuário disse' },
+      banco: txt('Só se o banco não foi identificado e o usuário disse', { enum: BANCOS }), aprovar: { type: 'boolean', description: 'false = o usuário pediu para registrar sem aprovar' },
+      outro_cliente: { type: 'boolean', description: 'true só se o usuário confirmou que o pagamento é do orçamento de outro cliente' } }, ['pagamento', 'acao']) },
+  { name: 'desfazer_pagamento', description: 'Desfaz um registro de pagamento feito por aqui: tira o pagamento, a aprovação e a demanda criada. Só quando pedirem.', input_schema: obj({ pagamento: { type: 'integer', description: 'Número do pagamento. Vazio = o último.' } }) },
 ];
 
 // O que aparece na tela enquanto a ferramenta roda.
@@ -84,6 +99,7 @@ const ANDAMENTO = {
   simular_orcamento: 'Calculando o orçamento', clubes_de_tiro: 'Vendo os clubes', consultar_legislacao: 'Procurando na legislação',
   abrir_na_tela: 'Abrindo na tela', lembrar_regra: 'Guardando na memória', esquecer_regra: 'Apagando da memória',
   organizar_documentos: 'Abrindo a pasta do cliente', decidir_documento: 'Conferindo o documento', desfazer_organizacao: 'Desfazendo',
+  pagamentos_recebidos: 'Comparando os pagamentos com os orçamentos', registrar_pagamento: 'Registrando o pagamento', desfazer_pagamento: 'Desfazendo o pagamento',
 };
 
 // ---- Confere os campos antes de rodar (o modelo pode errar o formato) ----
@@ -127,7 +143,7 @@ function enxugar(r, teto = TETO) {
 
 const LIMITE_ORGANIZAR_MS = 12 * 60 * 1000;
 
-function criarFerramentas({ consultas, nomes, memoria, documentos }) {
+function criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos }) {
   // Devolve { ok } com o cliente, ou { resposta } quando não dá para ter certeza.
   function achar(texto, ctx) {
     const r = nomes.resolver(texto);
@@ -175,13 +191,22 @@ function criarFerramentas({ consultas, nomes, memoria, documentos }) {
       const { c, resposta } = achar(a.cliente, ctx); if (!c) return resposta;
       ctx.demorado(LIMITE_ORGANIZAR_MS);
       const regras = memoria.doCliente(c.id);
-      return { ...(regras.length ? { regras_guardadas_deste_cliente: regras } : {}), ...await documentos.organizar(c, { soConferir: a.so_conferir, dias: a.dias > 0 ? a.dias : undefined, pasta: a.pasta }, ctx) };
+      const feito = await documentos.organizar(c, { soConferir: a.so_conferir, olhar: a.olhar, dias: a.dias > 0 ? a.dias : undefined, pasta: a.pasta }, ctx);
+      const pg = pagamentos.listar({ clienteId: c.id, pedidoId: ctx.pedidoId });
+      return { ...(regras.length ? { regras_guardadas_deste_cliente: regras } : {}), ...feito, ...(pg.total ? { pagamentos_para_registrar: pg } : {}) };
     }
     if (nome === 'decidir_documento') {
       ctx.demorado(LIMITE_ORGANIZAR_MS);
-      return documentos.decidir(a.documento, { ignorar: a.ignorar, tipo: a.tipo, destino: a.destino, item: a.item, emissao: a.emissao, validade: a.validade, mesmoAssim: a.mesmo_assim }, nomes.porId, ctx);
+      return documentos.decidir(a.documento, { ignorar: a.ignorar, tipo: a.tipo, destino: a.destino, item: a.item, emissao: a.emissao, validade: a.validade, mesmoAssim: a.mesmo_assim, olhar: a.olhar }, nomes.porId, ctx);
     }
     if (nome === 'desfazer_organizacao') return documentos.desfazer(null, ctx.usuario);
+    if (nome === 'pagamentos_recebidos') {
+      if (!a.cliente) return pagamentos.listar({ pedidoId: ctx.pedidoId });
+      const { c, resposta } = achar(a.cliente, ctx); if (!c) return resposta;
+      return { cliente: c.Title, ...pagamentos.listar({ clienteId: c.id, pedidoId: ctx.pedidoId }) };
+    }
+    if (nome === 'registrar_pagamento') return pagamentos.registrar(a.pagamento, a, ctx);
+    if (nome === 'desfazer_pagamento') return pagamentos.desfazer(a.pagamento, ctx);
     const args = { ...a };
     if (args.cliente) {
       const { c, resposta } = achar(args.cliente, ctx); if (!c) return resposta;

@@ -34,11 +34,12 @@ function criarGravador({ db, graph, aoGravar = () => {}, pausa = 400 }) {
   }
 
   // mudar(lista) altera a lista e devolve o resultado; undefined = nada a gravar.
+  // mais = quantos registros a mudança pode incluir (ou retirar, se negativo). Sem isso, a quantidade tem de ficar igual.
   let fila = Promise.resolve();
-  function alterar(nome, mudar) {
-    const p = fila.then(() => fazer(nome, mudar)); fila = p.catch(() => {}); return p;
+  function alterar(nome, mudar, op) {
+    const p = fila.then(() => fazer(nome, mudar, op)); fila = p.catch(() => {}); return p;
   }
-  async function fazer(nome, mudar) {
+  async function fazer(nome, mudar, { mais = 0 } = {}) {
     const modo = await descobrirModo();
     for (let tent = 1; tent <= 6; tent++) {
       const { versao, dados } = await graph.lerComVersao(nome);
@@ -46,7 +47,7 @@ function criarGravador({ db, graph, aoGravar = () => {}, pausa = 400 }) {
       const antes = dados.length;
       const r = mudar(dados);
       if (r === undefined) return undefined;
-      if (dados.length !== antes) throw new Error('A mudança alteraria a quantidade de registros. Não gravei nada.');
+      if (dados.length < antes + Math.min(0, mais) || dados.length > antes + Math.max(0, mais)) throw new Error('A mudança alteraria a quantidade de registros. Não gravei nada.');
       const nova = await graph.gravarSeIgual(nome, dados, modo === 'nenhum' ? null : versao, modo === 'sessao' ? 'sessao' : 'direto');
       if (nova) { aoGravar(nome); return r; }
       await espera(pausa * tent + Math.random() * pausa);
