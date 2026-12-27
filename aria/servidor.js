@@ -76,7 +76,7 @@ function criarApp(op = {}) {
   const r = express.Router();
   app.use('/aria', cors({ origin: origens.length ? origens : false, maxAge: 86400 }), express.json({ limit: '20kb' }), r);
 
-  r.get('/saude', (q, s) => s.json({ ok: true }));
+  r.get('/saude', (q, s) => s.json({ ok: true, pronta: cerebro.ligado }));
   // O áudio não leva o login: o id sorteado (e que vence em 5 minutos) é a proteção.
   r.get('/voz/:id.mp3', (q, s) => voz.entregar(q.params.id, s));
 
