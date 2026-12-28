@@ -248,6 +248,23 @@ test('arrumar: madrugada renomeia tudo, uma vez só; nome trocado por uma pessoa
   assert.equal(await t.arrumador.voltar(), 2); assert.deepEqual(rec().sort(), ['CNH Val 20-05-2031.jpg', 'anexo.pdf', 'x.pdf'].sort());
 });
 
+test('arrumar: andamento conta as pastas, avança por madrugada, separa o que deu defeito e não trava com arquivo repetido', async (ctx) => {
+  const t = montar(ctx, {}), a = t.arrumador, p = () => a.progresso(), igual = doc('car', { formato: 'pdf' });
+  t.g.receber(FULANO.Title, 'a.pdf', igual); t.g.receber(FULANO.Title, 'b.pdf', igual); t.g.receber(FULANO.Title, 'audio.ogg', 'x'); t.g.receber('Outra Pessoa', 'ruim.pdf', 'isto não é um documento');
+  assert.deepEqual([p().contando, p().total], [true, 0]);
+  const listar = t.g.listarPastasClientes; t.g.listarPastasClientes = async () => { throw new Error('fora do ar'); };
+  await assert.rejects(a.contar()); assert.equal(p().contando, true); t.g.listarPastasClientes = listar;
+  const nPastas = (await listar()).length; assert.equal(await a.contar(), nPastas); assert.equal(await a.contar(), 0, 'conta uma vez só');
+  assert.deepEqual([p().contando, p().pastas, p().pastas_total, p().total, p().feitos, p().falta], [false, nPastas, nPastas, 3, 0, 3], 'áudio não entra');
+  assert.equal(await a.varrer({ aQualquerHora: true }), 2);
+  assert.deepEqual([p().feitos, p().falta, p().erros, p().renomeados, p().trabalhando], [2, 1, 1, 2, false]); assert.ok(p().ultimo);
+  assert.ok(!/Fulano|Outra|pdf/.test(JSON.stringify(p())), 'só números');
+  // leitor novo: os dois arquivos iguais, que estavam sem nome, precisam ser relidos (o segundo ficava esquecido)
+  t.db.prepare("UPDATE arrumados SET versao = 'velha', nome = 'Não identificado - ' || nome_original").run();
+  for (const i of t.g.itens.values()) { const x = t.db.prepare('SELECT nome FROM arrumados WHERE item_id = ?').get(i.id); if (x) i.name = x.nome; }
+  assert.equal(await a.varrer({ aQualquerHora: true }), 2); assert.deepEqual([p().falta, p().nao_identificados], [1, 0]);
+});
+
 test('arrumar: o que chega pelo WhatsApp ganha nome na hora; falha de internet tenta de novo', async (ctx) => {
   const t = montar(ctx, {}), Database = require('better-sqlite3'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aria-wa-')), w = path.join(dir, 'wa.db');
   ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -95,6 +95,9 @@ function criarApp(op = {}) {
   // O áudio não leva o login: o id sorteado (e que vence em 5 minutos) é a proteção.
   r.get('/voz/:id.mp3', (q, s) => voz.entregar(q.params.id, s));
 
+  // Andamento dos nomes dos arquivos (página Documentos de Clientes). Só números, por isso vale para toda a equipe.
+  r.get('/recebidos/progresso', requireAuth, (q, s) => s.set('Cache-Control', 'no-store').json(arrumador.progresso()));
+
   r.use(requireAuth, (q, s, next) => (q.isAdmin ? next() : s.status(403).json({ error: 'A Aria está liberada só para o Matheus e a Simone.' })));
 
   const stFim = db.prepare('UPDATE pedidos SET situacao = ?, resposta = ?, fim = ? WHERE id = ?');

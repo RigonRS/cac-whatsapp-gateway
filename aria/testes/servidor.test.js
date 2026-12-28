@@ -244,3 +244,10 @@ test('aviso interno: assinatura confere entre os dois serviços; adulterado ou v
   assert.equal(veio[0], '/interno/aviso'); assert.match(veio[1].texto, /pedido de Simone\)\nOrganizei 3/); assert.ok(m.conferirInterno(veio[1], veio[2]));
   fs.rmSync(dir, { recursive: true });
 });
+
+test('andamento dos recebidos: a equipe vê os números; sem login não', async (ctx) => {
+  const t = await montar(ctx, {}), ir = (h) => fetch(t.base + '/recebidos/progresso', { headers: h });
+  assert.equal((await ir({})).status, 401);
+  const r = await ir({ Authorization: 'Bearer Andrieli' }); assert.equal(r.status, 200); const j = await r.json(); assert.deepEqual([j.contando, j.total, j.horas], [true, 0, [1, 5]]);
+  assert.equal((await fetch(t.base + '/estado', { headers: { Authorization: 'Bearer Andrieli' } })).status, 403);
+});

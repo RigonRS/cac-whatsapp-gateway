@@ -94,6 +94,11 @@ function abrirBanco(caminho) {
       nome_original TEXT, nome TEXT,
       ts INTEGER NOT NULL
     );
+    -- Andamento da arrumação, uma linha por pasta de cliente (só contagem).
+    CREATE TABLE IF NOT EXISTS recebidos_pastas (
+      pasta_id TEXT PRIMARY KEY,
+      total INTEGER NOT NULL, falta INTEGER NOT NULL, erros INTEGER NOT NULL DEFAULT 0
+    );
     -- Um registro por arquivo recebido do cliente.
     CREATE TABLE IF NOT EXISTS docs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
