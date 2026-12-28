@@ -17,6 +17,7 @@ const graph = require('./graph');
 const docsPortal = require('./docsportal');
 const { criarAgenda } = require('./agenda');
 const { criarMidia } = require('./midia');
+const { criarEnvioDocumento } = require('./interno');
 
 // Erros não tratados (ex.: de dentro da biblioteca do WhatsApp) NÃO derrubam mais o
 // programa: antes ele reiniciava e as mensagens que estavam sendo gravadas se perdiam.
@@ -72,6 +73,9 @@ app.post('/interno/aviso', async (req, res) => {
   try { await wa.enviarParaGrupo((await agendador.carregarConfig()).grupoNome, req.body.texto.slice(0, 1500)); res.json({ ok: true }); }
   catch (e) { res.status(503).json({ error: e.message }); }
 });
+
+// Documento emitido pela Aria, depois que o usuário confirmou o número.
+app.post('/interno/documento', criarEnvioDocumento({ wa, db, midia, emitirMensagem }));
 
 // ============================================================
 // AGENDA DE AVALIAÇÕES (psicóloga / instrutor de tiro) — páginas externas com login próprio

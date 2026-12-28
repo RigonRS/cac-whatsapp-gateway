@@ -23,6 +23,8 @@ const { criarOlhar } = require('./documentos/olhar');
 const { criarGravador } = require('./documentos/gravar');
 const { criarDocumentos } = require('./documentos/documentos');
 const { criarArrumador } = require('./documentos/arrumar');
+const { criarEmissao } = require('./emissao/emissao');
+const { criarProcurador } = require('./emissao/procurador');
 const { criarPagamentos } = require('./pagamentos');
 const { criarAvisos } = require('./avisos');
 const { atalho, abrirPerfil } = require('./acoes-tela');
@@ -77,7 +79,8 @@ function criarApp(op = {}) {
   const arrumador = criarArrumador({ db, graph, dados, leitor, aoLer: pagamentos.anotar });
   const documentos = criarDocumentos({ db, graph, dados, leitor, gravador, arrumador, olhar: criarOlhar({ api: claude, gastos }) });
   const avisos = op.avisos || criarAvisos();
-  const ferramentas = criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos });
+  const emissao = criarEmissao({ dados, nomes, graph, avisos, procurador: op.procurador || criarProcurador({ graph }), bancoWhats: op.bancoWhats || process.env.DB_PATH || path.join(__dirname, '..', 'data', 'cac-wa.db'), ...(op.pdf ? { pdf: op.pdf } : {}) });
+  const ferramentas = criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos, emissao });
   const cerebro = criarCerebro({ db, gastos, ferramentas, memoria, cliente: claude });
   const requireAuth = op.requireAuth || require('../auth').requireAuth;
 
@@ -139,8 +142,11 @@ function criarApp(op = {}) {
         texto = `É ${c.Title} (id:${c.id}). Pode continuar.`;
         db.prepare('UPDATE pedidos SET texto = ? WHERE id = ?').run(texto, id);
       }
-      const a = escolha ? null : atalho(texto);
       let resolvido = false;
+      // Emissão de documentos, por script: não usa o Claude.
+      const emitido = await emissao.ouvir({ usuario, texto, escolha, avisar: ctx.avisar });
+      if (emitido) { dizer(emitido); cerebro.anotar(usuario, texto, emitido); resolvido = true; }
+      const a = escolha || resolvido ? null : atalho(texto);
       if (a && a.tipo === 'pagina') { avisar('acao', a.acao); dizer(a.acao.msg); cerebro.anotar(usuario, texto, a.acao.msg); resolvido = true; }
       if (a && a.tipo === 'perfil') {
         const x = nomes.resolver(a.nome);
@@ -188,7 +194,15 @@ function criarApp(op = {}) {
       s.json(x);
     } catch (e) { console.warn('[aria] desfazer:', e.message); s.status(500).json({ error: 'Não consegui desfazer agora. Tente de novo em instantes.' }); }
   });
-  r.post('/nova-conversa', (q, s) => { cerebro.novaConversa(q.atendente); s.json({ ok: true }); });
+  // Botões do cartão de emissão (não usam o Claude). Só quem pediu mexe no próprio cartão.
+  const daEmissao = (fn) => async (q, s) => { try { await fn(q, s); } catch (e) { if (!e.status) console.warn('[aria] emissão:', e.message); s.status(e.status || 500).json({ error: e.message }); } };
+  r.post('/emissao/:id', daEmissao(async (q, s) => {
+    const b = q.body || {}, x = await emissao.agir(q.params.id, q.atendente, b);
+    if (['enviado', 'incerto', 'cancelado'].includes(x.cartao.situacao)) cerebro.anotar(q.atendente, b.acao === 'cancelar' ? 'Cancele o envio.' : 'Confirmei o número e toquei em Enviar.', x.frase);
+    s.json(x);
+  }));
+  r.get('/emissao/:id/:n.pdf', daEmissao(async (q, s) => { const d = emissao.documento(q.params.id, q.atendente, q.params.n); s.set({ 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(d.nome)}` }).send(d.pdf); }));
+  r.post('/nova-conversa', (q, s) => { cerebro.novaConversa(q.atendente); emissao.esquecer(q.atendente); s.json({ ok: true }); });
 
   // Ao abrir a janela: gasto do mês e últimas conversas. Aproveita para adiantar os dados.
   r.get('/estado', (q, s) => {
@@ -197,7 +211,7 @@ function criarApp(op = {}) {
     const c = db.prepare('SELECT id FROM conversas WHERE usuario = ? AND encerrada = 0 ORDER BY id DESC LIMIT 1').get(q.atendente);
     const hist = c ? db.prepare(`SELECT p.id, p.texto, p.resposta, p.situacao, p.ts, COALESCE((SELECT SUM(brl) FROM gastos g WHERE g.pedido_id = p.id), 0) AS custo
       FROM pedidos p WHERE p.usuario = ? AND p.ts >= (SELECT criada FROM conversas WHERE id = ?) - 5000 ORDER BY p.ts DESC LIMIT 12`).all(q.atendente, c.id).reverse() : [];
-    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, pagamentos: pagamentos.quantos(), ...(app.locals.disco >= 80 ? { disco: app.locals.disco } : {}), historico: hist, ocupado: rodando.has(q.atendente) });
+    s.json({ usuario: q.atendente, gasto: gastos.resumo(), claude: cerebro.ligado, pagamentos: pagamentos.quantos(), emissao: emissao.aberta(q.atendente), ...(app.locals.disco >= 80 ? { disco: app.locals.disco } : {}), historico: hist, ocupado: rodando.has(q.atendente) });
   });
 
   // ---- Ouvir (Azure Speech) ----
@@ -228,7 +242,7 @@ function criarApp(op = {}) {
   r.use((q, s) => s.status(404).json({ error: 'Não existe.' }));
   app.use((e, q, s, next) => { if (s.headersSent) return next(e); s.status(e.status || 500).json({ error: e.status === 400 ? 'Pedido inválido.' : 'Erro no servidor da Aria.' }); });
 
-  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro, leitor, gravador, documentos, pagamentos, arrumador };
+  return { app, db, dados, nomes, gastos, memoria, voz, consultas, cerebro, leitor, gravador, documentos, pagamentos, arrumador, emissao };
 }
 
 if (require.main === module) {

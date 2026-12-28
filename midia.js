@@ -63,7 +63,15 @@ function criarMidia({ dataDir, agora = () => Date.now() }) {
     return veio.length === esperado.length && crypto.timingSafeEqual(veio, esperado);
   }
 
-  return { assinarUrl, assinarMensagem, conferir, conferirInterno };
+  // Documento emitido pela Aria: a assinatura cobre número, nome, autor e o conteúdo do arquivo.
+  function conferirDocumento(c, assinatura) {
+    if (!c || ['fone', 'nome', 'autor', 'base64'].some((k) => typeof c[k] !== 'string' || !c[k]) || Math.abs(agora() - Number(c.ts)) > 60000) return false;
+    const resumo = crypto.createHash('sha256').update(c.base64).digest('hex');
+    const esperado = Buffer.from(crypto.createHmac('sha256', segredo).update(JSON.stringify(['documento', c.ts, c.fone, c.nome, c.autor, resumo])).digest('hex')), veio = Buffer.from(String(assinatura || ''));
+    return veio.length === esperado.length && crypto.timingSafeEqual(veio, esperado);
+  }
+
+  return { assinarUrl, assinarMensagem, conferir, conferirInterno, conferirDocumento };
 }
 
 module.exports = { criarMidia };

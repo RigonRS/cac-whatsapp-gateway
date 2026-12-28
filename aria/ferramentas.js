@@ -5,6 +5,7 @@
 // ============================================================
 const { TIPOS } = require('./documentos/regras');
 const { BANCOS } = require('./pagamentos');
+const { DOCS } = require('./emissao/textos');
 const { ACOES, PAGINAS, abrirPagina, abrirPerfil, noPerfil } = require('./acoes-tela');
 
 const CLIENTE = { type: 'string', description: 'Nome como foi dito (pode estar mal escrito), CPF, ou "id:NN" quando já souber o id.' };
@@ -87,6 +88,8 @@ const DEFINICOES = [
       vencimento: txt('Só parcelado: vencimento da 1ª parcela, AAAA-MM-DD'), parcela: { type: 'integer', description: 'Só parcela: qual delas, se o usuário disse' },
       banco: txt('Só se o banco não foi identificado e o usuário disse', { enum: BANCOS }), aprovar: { type: 'boolean', description: 'false = o usuário pediu para registrar sem aprovar' },
       outro_cliente: { type: 'boolean', description: 'true só se o usuário confirmou que o pagamento é do orçamento de outro cliente' } }, ['pagamento', 'acao']) },
+  { name: 'emitir_documento', description: 'Gera em PDF documentos do cliente e abre um cartão na tela, onde o usuário confere o número do WhatsApp e toca em Enviar. Você não envia. procuracao; anexoC = Anexo C; dsa = Declaração de Segurança do Acervo; residencia5 = residência dos últimos 5 anos; correcaoCR = formulário de correção do vencimento do CR; semArmaAtirador = declaração de inexistência de arma para excluir Atirador. Certidões não.',
+    input_schema: obj({ documentos: { type: 'array', items: { type: 'string', enum: Object.keys(DOCS) }, minItems: 1 }, cliente: CLIENTE, para: txt('Só se for para outra pessoa que não o cliente: nome ou número com DDD, como foi dito.') }, ['documentos', 'cliente']) },
   { name: 'desfazer_pagamento', description: 'Desfaz um registro de pagamento feito por aqui: tira o pagamento, a aprovação e a demanda criada. Só quando pedirem.', input_schema: obj({ pagamento: { type: 'integer', description: 'Número do pagamento. Vazio = o último.' } }) },
 ];
 
@@ -99,6 +102,7 @@ const ANDAMENTO = {
   simular_orcamento: 'Calculando o orçamento', clubes_de_tiro: 'Vendo os clubes', consultar_legislacao: 'Procurando na legislação',
   abrir_na_tela: 'Abrindo na tela', lembrar_regra: 'Guardando na memória', esquecer_regra: 'Apagando da memória',
   organizar_documentos: 'Abrindo a pasta do cliente', decidir_documento: 'Conferindo o documento', desfazer_organizacao: 'Desfazendo',
+  emitir_documento: 'Preparando o documento',
   pagamentos_recebidos: 'Comparando os pagamentos com os orçamentos', registrar_pagamento: 'Registrando o pagamento', desfazer_pagamento: 'Desfazendo o pagamento',
 };
 
@@ -143,7 +147,7 @@ function enxugar(r, teto = TETO) {
 
 const LIMITE_ORGANIZAR_MS = 12 * 60 * 1000;
 
-function criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos }) {
+function criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos, emissao }) {
   // Devolve { ok } com o cliente, ou { resposta } quando não dá para ter certeza.
   function achar(texto, ctx) {
     const r = nomes.resolver(texto);
@@ -205,6 +209,7 @@ function criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos })
       const { c, resposta } = achar(a.cliente, ctx); if (!c) return resposta;
       return { cliente: c.Title, ...pagamentos.listar({ clienteId: c.id, pedidoId: ctx.pedidoId }) };
     }
+    if (nome === 'emitir_documento') return { pronta: await emissao.pedidoDoClaude(a, ctx) };
     if (nome === 'registrar_pagamento') return pagamentos.registrar(a.pagamento, a, ctx);
     if (nome === 'desfazer_pagamento') return pagamentos.desfazer(a.pagamento, ctx);
     const args = { ...a };
@@ -221,7 +226,7 @@ function criarFerramentas({ consultas, nomes, memoria, documentos, pagamentos })
     if (!def) return { texto: JSON.stringify({ erro: `Ferramenta desconhecida: ${nome}` }), erro: true };
     const v = validar(def, entrada);
     if (v.erro) return { texto: JSON.stringify({ erro: v.erro }), erro: true };
-    try { return { texto: enxugar(await rodar(nome, v.args, ctx)) }; }
+    try { const r = await rodar(nome, v.args, ctx); return { texto: enxugar(r), ...(r && r.pronta ? { pronta: r.pronta } : {}) }; }
     catch (e) { return { texto: JSON.stringify({ erro: e.message }), erro: true }; }
   }
   return { executar, achar };

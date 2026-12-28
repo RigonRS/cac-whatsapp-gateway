@@ -978,7 +978,8 @@ async function enviarParaGrupo(nomeOuJid, texto) {
 
 // Acha o jid de WhatsApp de um telefone brasileiro. Celulares antigos às vezes estão
 // cadastrados com 8 dígitos (sem o 9 extra): testa com e sem o 9.
-async function resolverNumero(fone) {
+// exigir: em vez de arriscar um palpite, avisa que o número não tem WhatsApp (ou que não deu para conferir).
+async function resolverNumero(fone, { exigir = false } = {}) {
   if (!sock || !estado.conectado) throw new Error('WhatsApp não está conectado.');
   let d = String(fone || '').replace(/\D/g, '');
   if (d.length <= 11) d = '55' + d;
@@ -986,9 +987,11 @@ async function resolverNumero(fone) {
   const cands = [d];
   if (resto.length === 8) cands.push('55' + ddd + '9' + resto);
   else if (resto.length === 9 && resto[0] === '9') cands.push('55' + ddd + resto.slice(1));
+  let falhou = false;
   for (const c of cands) {
-    try { const r = await sock.onWhatsApp(c); const x = (r || []).find(i => i && i.exists); if (x && x.jid) return x.jid; } catch (e) {}
+    try { const r = await sock.onWhatsApp(c); const x = (r || []).find(i => i && i.exists); if (x && x.jid) return x.jid; } catch (e) { falhou = true; }
   }
+  if (exigir) throw new Error(falhou ? 'Não consegui conferir o número no WhatsApp. Tente de novo em instantes.' : 'Este número não tem WhatsApp.');
   return cands[cands.length > 1 && resto.length === 8 ? 1 : 0] + '@s.whatsapp.net';
 }
 

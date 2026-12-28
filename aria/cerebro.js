@@ -63,8 +63,12 @@ Se não entender o assunto principal da pergunta, pergunte em uma frase curta. N
 - Registrar também aprova o orçamento que aguarda aprovação e cria a demanda. Diga isso na pergunta, e depois o número da demanda, lembrando que falta delegar.
 - Havendo mais na lista, passe para o próximo pagamento.
 
+# Emissão de documentos
+- Procuração, Anexo C, DSA, declaração de residência de 5 anos, formulário de correção do CR e declaração de inexistência de arma = emitir_documento. Ela gera o PDF e abre o cartão para conferir o número e enviar. Quem envia é o usuário, no cartão; você nunca diz que enviou.
+- Certidões não: os sites têm proteção contra robô. Continuam pela aba Emissão Docs.
+
 # O que você ainda não faz
-Gerar declarações, enviar mensagens a clientes e abrir processos. Se pedirem, diga isso em uma frase e ofereça o que já consegue fazer.`;
+Escrever mensagens a clientes, emitir certidões e abrir processos. Se pedirem, diga isso em uma frase e ofereça o que já consegue fazer.`;
 
 // Sem chave a Aria liga do mesmo jeito; só os pedidos que precisam do Claude avisam.
 const ligarClaude = () => (process.env.ANTHROPIC_API_KEY ? new Anthropic({ maxRetries: 2, timeout: 60000 }) : null);
@@ -153,6 +157,12 @@ function criarCerebro({ db, gastos, ferramentas, memoria, agora = Date.now, clie
         const res = await Promise.all(usos.map((t) => ferramentas.executar(t.name, t.input, ctx)));
         if (ctx.sinal && ctx.sinal.aborted) throw Object.assign(new Error('cancelado'), { name: 'AbortError' });
         novas.push({ role: 'user', content: usos.map((t, i) => ({ type: 'tool_result', tool_use_id: t.id, content: res[i].texto, ...(res[i].erro ? { is_error: true } : {}) })) });
+        // A ferramenta já trouxe a frase pronta: responde com ela, sem pagar mais uma volta no Claude.
+        if (res.every((x) => x.pronta)) {
+          const frase = res.map((x) => x.pronta).join(' '); aoTexto(frase);
+          novas.push({ role: 'assistant', content: [{ type: 'text', text: frase }] }); stTurno(conversaId, novas, tokens);
+          return falado.trim();
+        }
         continue;
       }
       // Resposta cortada no tamanho máximo: não guarda, para não deixar a conversa torta.

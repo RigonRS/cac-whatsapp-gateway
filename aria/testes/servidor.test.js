@@ -251,3 +251,14 @@ test('andamento dos recebidos: a equipe vê os números; sem login não', async 
   const r = await ir({ Authorization: 'Bearer Andrieli' }); assert.equal(r.status, 200); const j = await r.json(); assert.deepEqual([j.contando, j.total, j.horas], [true, 0, [1, 5]]);
   assert.equal((await fetch(t.base + '/estado', { headers: { Authorization: 'Bearer Andrieli' } })).status, 403);
 });
+
+test('emissão pela conversa: sem o Claude no pedido direto; pelo Claude, uma volta só', async (ctx) => {
+  const mandados = [], op = { pdf: async () => Buffer.from('%PDF-x'), avisos: { mandar: async () => {}, mandarDocumento: async (d) => { mandados.push(d.fone); } } };
+  const t = await montar(ctx, { op }); await t.dados.atualizar(); Object.assign(t.dados.lista('clientes')[0], { Celular: '54999991234', RG: '1', OrgaoEmissor: 'SSP', UFDoc: 'RS', Nacionalidade: 'Brasileira', Profissao: 'x', Naturalidade: 'x', UFNaturalidade: 'RS', DataNascimento: '1980-01-01', Endereco1: 'R', Numero1: '1', Bairro1: 'C', Cidade1: 'V', UF1Endereco: 'RS', CEP1: '1' });
+  let r = await t.pedir('Aria, faça a emissão do anexo C e encaminhe para o João Pedro Donadello'); assert.equal(r.custo.pedido, 0); assert.equal(t.f.recebidos.length, 0); const c = r.de('emissao')[0]; assert.equal(c.situacao, 'pronto'); assert.match(r.texto, /\(54\) 99999-1234\?/);
+  assert.equal((await (await t.ir('GET', '/estado')).json()).emissao.id, c.id); const pdf = await t.ir('GET', `/emissao/${c.id}/0.pdf`); assert.equal(pdf.headers.get('content-type'), 'application/pdf'); assert.equal((await t.ir('GET', `/emissao/${c.id}/0.pdf`, null, 'Simone')).status, 404); assert.equal((await t.ir('GET', `/emissao/${c.id}/0.pdf`, null, 'Andrieli')).status, 403);
+  r = await t.pedir('sim'); assert.equal(r.custo.pedido, 0); assert.deepEqual(mandados, ['5554999991234']); assert.equal(r.de('emissao')[0].situacao, 'enviado');
+  t.f.roteiro = [{ usar: [['emitir_documento', { documentos: ['anexoC'], cliente: 'id:1' }]] }]; r = await t.pedir('prepara aquele papel do inquérito dele, por gentileza'); assert.equal(t.f.recebidos.length, 1, 'uma volta só'); assert.match(r.texto, /Envio para João/); assert.equal(mandados.length, 1, 'o Claude não envia');
+  const x = await (await t.ir('POST', `/emissao/${r.de('emissao')[0].id}`, { acao: 'enviar', numero: '5554999991234' })).json(); assert.equal(x.cartao.situacao, 'enviado'); assert.equal(mandados.length, 2);
+  t.f.roteiro = [{ texto: 'Certo.' }]; await t.pedir('obrigado, e agora?'); const m = t.f.recebidos.at(-1).messages; assert.equal(m.filter((z, i) => i && z.role === m[i - 1].role).length, 0, 'conversa alternada'); assert.match(JSON.stringify(m), /Enviado para João/);
+});
