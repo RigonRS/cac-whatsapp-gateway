@@ -25,6 +25,7 @@ const { criarDocumentos } = require('./documentos/documentos');
 const { criarArrumador } = require('./documentos/arrumar');
 const { criarEmissao } = require('./emissao/emissao');
 const { criarProcurador } = require('./emissao/procurador');
+const gru = require('./gru');
 const { criarPagamentos } = require('./pagamentos');
 const { criarAvisos } = require('./avisos');
 const { atalho, abrirPerfil } = require('./acoes-tela');
@@ -146,6 +147,12 @@ function criarApp(op = {}) {
       // Emissão de documentos, por script: não usa o Claude.
       const emitido = await emissao.ouvir({ usuario, texto, escolha, avisar: ctx.avisar });
       if (emitido) { dizer(emitido); cerebro.anotar(usuario, texto, emitido); resolvido = true; }
+      // "Quais GRUs vencem antes?": também por script.
+      const pGru = escolha || resolvido ? null : gru.entender(texto);
+      if (pGru) {
+        const d = await consultas.consultar('vencimentos_gru', {}).catch((e) => { console.warn('[aria] vencimentos de GRU:', e.message); return null; });
+        if (d && d.gru) { const t = gru.responder(d, pGru); dizer(t); cerebro.anotar(usuario, texto, t); resolvido = true; }
+      }
       const a = escolha || resolvido ? null : atalho(texto);
       if (a && a.tipo === 'pagina') { avisar('acao', a.acao); dizer(a.acao.msg); cerebro.anotar(usuario, texto, a.acao.msg); resolvido = true; }
       if (a && a.tipo === 'perfil') {

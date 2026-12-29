@@ -134,6 +134,12 @@ test('atalho abre página e perfil sem chamar o Claude', async (ctx) => {
   assert.equal(t.f.recebidos[0].messages.length, 5, 'os atalhos entram na conversa');
 });
 
+test('GRU que vence antes: responde por script, sem chamar o Claude; pergunta com cliente vai para ele', async (ctx) => {
+  const t = await montar(ctx), r = await t.pedir('Quais taxas de GRU irão vencer antes?');
+  assert.equal(r.fim, 'pronto'); assert.match(r.texto, /GRU|pendente/); assert.equal(t.f.recebidos.length, 0); assert.equal(r.custo.pedido, 0);
+  t.f.roteiro = [{ texto: 'Vou ver.' }]; await t.pedir('quando vence a GRU do João Donadello'); assert.equal(t.f.recebidos.length, 1);
+});
+
 test('trava de gasto: com limite de centavos nem chama o Claude', async (ctx) => {
   const t = await montar(ctx, { limite: 0.001 });
   const r = await t.pedir('quantos processos em análise');

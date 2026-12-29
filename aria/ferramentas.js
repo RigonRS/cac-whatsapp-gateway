@@ -42,7 +42,7 @@ const DEFINICOES = [
     input_schema: obj({ status: txt('Aprovação', { enum: ['Pendente', 'Aprovado', 'Rejeitado'] }),
       pagamento: txt('Situação do pagamento', { enum: ['em aberto', 'pago', 'parcial', 'atraso'] }), cliente: CLIENTE, mes: txt('AAAA-MM') }) },
   { name: 'relatorio_orcamentos', description: 'Totais gerais dos painéis "Orçamentos em aberto" (aguardando aprovação) e "Valores em aberto" (falta receber).', input_schema: obj({}) },
-  { name: 'relatorio_gru_pendentes', description: 'GRU (taxa do governo) ainda não paga: quantos processos, valor total e quais. Informe cliente só se pedirem de um cliente.',
+  { name: 'relatorio_gru_pendentes', description: 'GRU (taxa do governo) ainda não paga: quantos processos, valor total, quais e quando vencem. Informe cliente só se pedirem de um cliente.',
     input_schema: obj({ cliente: CLIENTE }) },
   { name: 'relatorio_validades', description: 'O que vence nos próximos X dias em todos os clientes: CR, CRAF, guia de tráfego, CTF e SIMAF.',
     input_schema: obj({ dias: { type: 'integer', description: 'Padrão 30' }, tipo: txt('Filtra um tipo', { enum: ['cr', 'craf', 'guia', 'ctf', 'simaf'] }) }) },

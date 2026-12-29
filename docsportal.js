@@ -215,7 +215,7 @@ async function moverVencidos(clienteId, itemIds, atendente) {
 
 // ---- Habitualidades (ANEXO E): procura os PDFs nas pastas do cliente e lê os registros ----
 const EXTRATOR_HAB = path.join(__dirname, 'extrator', 'extrair_habitualidade.py');
-const VERSAO_HAB = '1';
+const VERSAO_HAB = '2';
 const NOME_HABITUALIDADE = /habitualidade|anexo[\s_\-]*e\b/i;
 
 function rodarExtratorHab(caminhos) {

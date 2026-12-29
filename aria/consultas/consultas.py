@@ -815,6 +815,41 @@ def _gru_pendente(p):
     return True
 
 
+DIAS_VENCIMENTO_GRU = 30
+
+
+def _vencimento_gru(p):
+    """(data ISO, dias que faltam) ou (None, None). Regra do sistema: data do protocolo + 30 dias."""
+    try:
+        ini = datetime.date.fromisoformat(_iso_dia(p.get("DataProtocoloSistema")))
+    except ValueError:
+        return None, None
+    v = ini + datetime.timedelta(days=DIAS_VENCIMENTO_GRU)
+    return v.isoformat(), (v - datetime.date.today()).days
+
+
+def _iso_dia(v):
+    """'2026-12-05T00:00:00Z' ou '05/12/2026' -> '2026-12-05'."""
+    s = str(v or "").strip()
+    m = re.match(r"(\d{2})/(\d{2})/(\d{4})", s)
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else s[:10]
+
+
+def vencimentos_gru():
+    """GRUs pendentes na ordem em que vencem. Usada pela resposta sem Claude (aria/gru.js)."""
+    com, sem = [], []
+    for p in _get("processos"):
+        if not _gru_pendente(p):
+            continue
+        vence, dias = _vencimento_gru(p)
+        x = {"cliente": p.get("ClienteNome") or "—", "tipo": p.get("TipoProcesso"), "taxa": round(_taxa_gru(p), 2),
+             "protocolo": str(p.get("NumeroProtocolo") or "").strip() or None, "vence": vence, "dias": dias}
+        (com if vence else sem).append(x)
+    com.sort(key=lambda x: (x["vence"], x["cliente"].lower()))
+    sem.sort(key=lambda x: x["cliente"].lower())
+    return {"gru": com, "sem_data": sem}
+
+
 def relatorio_gru_pendentes(cliente=None):
     """Pagamentos de GRU pendentes (taxa oficial do processo, separada do pagamento do cliente).
     Devolve a quantidade de processos, o valor total das taxas e a lista por cliente.
@@ -842,7 +877,7 @@ def relatorio_gru_pendentes(cliente=None):
         g["processos"].append({
             "tipo": p.get("TipoProcesso"), "taxa": round(tx, 2),
             "protocolo": p.get("NumeroProtocolo"), "responsavel": p.get("Responsavel"),
-            "status": p.get("Status"),
+            "status": p.get("Status"), "vence": _vencimento_gru(p)[0],
         })
     lista = sorted(por_cliente.values(), key=lambda x: (x["cliente"] or "").lower())
     out = {
@@ -850,7 +885,7 @@ def relatorio_gru_pendentes(cliente=None):
         "total_processos_com_gru_pendente": len(pend),
         "valor_total_das_taxas": round(total, 2),
         "por_cliente": lista,
-        "observacao": "GRU é a taxa oficial do processo (paga ao governo), separada do pagamento do cliente.",
+        "observacao": "GRU é a taxa oficial do processo (paga ao governo), separada do pagamento do cliente. Vence 30 dias depois do protocolo; sem 'vence' = falta a data do protocolo.",
     }
     if filtro_nome:
         out["filtrado_por_cliente"] = filtro_nome

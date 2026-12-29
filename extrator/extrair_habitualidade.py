@@ -6,7 +6,10 @@ pelos sistemas dos clubes (ex.: Voope Clubes, Shooting House) e devolve os regis
 Uso: python extrair_habitualidade.py arquivo1.pdf [arquivo2.pdf ...]
 Saída (JSON): [{ "arquivo", "ehHabitualidade", "cpf", "nome", "clube", "emissao", "registros": [...] }]
 Cada registro: { data (AAAA-MM-DD), hora, sigma, qtd, calibre, uso, evento, tipo ('treino'|'competicao'),
-                 ambito ('treino'|'clube'|'estadual'|'nacional'|'internacional'), modalidade }
+                 ambito ('treino'|'clube'|'estadual'|'nacional'|'internacional'), modalidade, especie }
+O mesmo clube emite dois modelos: um separado por calibre (sem a espécie) e outro com a espécie
+("ARMA CURTA") e sem o calibre, em que a hora vem na linha de baixo. Evento sem número de SIGMA
+também é devolvido, com sigma "" (a PF não aceita: quem importa precisa ver).
 """
 import json
 import re
@@ -16,7 +19,10 @@ import unicodedata
 import pdfplumber
 
 RE_DATAHORA = re.compile(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)")
-RE_LINHA = re.compile(r"^\s*\d{1,3}\s+(\d{2})/(\d{2})/(\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)\s+(\d{3,9})\s+(\d{1,4})\b\s*(.*)$")
+RE_LINHA = re.compile(r"^\s*\d{1,3}\s+(?:([^\W\d][^\d]*?)\s+)?(\d{2})/(\d{2})/(\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?(?:\s+(.*))?$")
+RE_SO_HORA = re.compile(r"^\s*(\d{2}:\d{2}(?::\d{2})?)\s*$")
+RE_ESPECIE = re.compile(r"\bARMAS?\b|CURTA|LONGA|REVOLVER|PISTOLA|ESPINGARDA|CARABINA|FUZIL|RIFLE")
+SEM_NUMERO = re.compile(r"^(?:[-–—.*/]+|0+|N/?[AC]|S/?N|NAO|SEM)$", re.I)
 NAO_CALIBRE = ("CALIBRE DE USO", "REGISTRO DE HABITUALIDADE", "LIVRO/SISTEMA", "SISTEMA:", "ORDEM", "DADOS DA", "TIPO DE EVENTO")
 
 
@@ -54,10 +60,30 @@ def classifica(evento):
     return ("competicao" if comp else "treino"), ambito, mod
 
 
-def registro(d, m, a, hora, sigma, qtd, calibre, uso, evento):
+def eh_sigma(c):
+    """Número de SIGMA: 4 dígitos ou mais. Menos que isso é a quantidade de munição."""
+    c = limpa(c)
+    return bool(re.fullmatch(r"\d[\d./-]{3,}", c)) and len(re.sub(r"\D", "", c)) >= 4 and not SEM_NUMERO.match(c)
+
+
+def separa(resto):
+    """'834995 5 TREINAMENTO' -> (sigma, qtd, evento). Sem SIGMA: '15 TREINAMENTO' -> ('', '15', 'TREINAMENTO')."""
+    partes = limpa(resto).split(" ")
+    sigma = ""
+    if partes and eh_sigma(partes[0]):
+        sigma = partes.pop(0)
+    elif len(partes) > 1 and SEM_NUMERO.match(partes[0]) and re.fullmatch(r"\d{1,4}", partes[1]):
+        partes.pop(0)
+    elif len(partes) > 2 and re.fullmatch(r"\d{1,3}", partes[0]) and re.fullmatch(r"\d{1,4}", partes[1]) and re.match(r"TREIN|PROVA|COMPE|CAMPE|TORNE|COPA", up(partes[2])):
+        partes.pop(0)  # número curto na coluna do SIGMA ("52 10 TREINAMENTO"): não é um SIGMA
+    qtd = partes.pop(0) if partes and re.fullmatch(r"\d{1,4}", partes[0]) else "0"
+    return sigma, qtd, " ".join(partes)
+
+
+def registro(d, m, a, hora, sigma, qtd, calibre, uso, evento, especie=""):
     tipo, ambito, mod = classifica(evento)
     return {"data": f"{a}-{m}-{d}", "hora": hora[:5], "sigma": sigma, "qtd": int(qtd) if str(qtd).isdigit() else 0,
-            "calibre": limpa(calibre), "uso": uso, "evento": limpa(evento), "tipo": tipo, "ambito": ambito, "modalidade": mod}
+            "calibre": limpa(calibre), "uso": uso, "evento": limpa(evento), "tipo": tipo, "ambito": ambito, "modalidade": mod, "especie": limpa(especie).upper()}
 
 
 def ler_tabelas(pagina, estado):
@@ -77,24 +103,36 @@ def ler_tabelas(pagina, estado):
                 estado["uso"] = "permitido"
             idx = next((i for i, c in enumerate(cel) if RE_DATAHORA.search(c)), None)
             if idx is None:
+                topo = [up(c) for c in cel]
+                if any("SIGMA" in c for c in topo) and len(preench) > 2:  # cabeçalho: guarda em que coluna fica cada coisa
+                    estado["cols"] = {"n": len(cel), "sigma": next(i for i, c in enumerate(topo) if "SIGMA" in c),
+                                      "qtd": next((i for i, c in enumerate(topo) if "QTD" in c or "QUANT" in c or "MUNI" in c), None)}
                 if len(preench) == 1 and len(preench[0]) <= 30 and not any(u0.startswith(x) for x in NAO_CALIBRE):
                     estado["calibre"] = preench[0]
                 continue
             achou = True
             mdh = RE_DATAHORA.search(cel[idx])
             resto = [c for c in cel[idx + 1:] if c != ""]
-            sigma = next((c for c in resto if re.fullmatch(r"\d{3,9}", c)), "")
-            depois = resto[resto.index(sigma) + 1:] if sigma in resto else resto
+            cols = estado.get("cols")
+            if cols and cols["n"] == len(cel) and cols["sigma"] > idx:
+                bruto = cel[cols["sigma"]]
+                sigma = bruto if re.search(r"\d", bruto) and not SEM_NUMERO.match(bruto) else ""
+                depois = [c for c in cel[cols["sigma"] + 1:] if c != ""]
+            else:
+                sigma = next((c for c in resto if eh_sigma(c)), "")
+                depois = resto[resto.index(sigma) + 1:] if sigma else resto
             qtd = next((c for c in depois if re.fullmatch(r"\d{1,4}", c)), "0")
             evento = depois[-1] if depois and not re.fullmatch(r"\d{1,4}", depois[-1]) else ""
-            regs.append(registro(mdh.group(1), mdh.group(2), mdh.group(3), mdh.group(4), sigma, qtd, estado["calibre"], estado["uso"], evento))
+            especie = next((c for c in cel[:idx] if RE_ESPECIE.search(up(c))), "")
+            regs.append(registro(mdh.group(1), mdh.group(2), mdh.group(3), mdh.group(4), sigma, qtd, estado["calibre"], estado["uso"], evento, especie))
     return regs if achou else None
 
 
 def ler_texto(texto, estado):
     """Layout em texto corrido (ex.: Voope Clubes): 'ATENÇÃO — CALIBRE .38 SPL' e uma linha por registro."""
     regs = []
-    for linha in texto.split("\n"):
+    linhas = texto.split("\n")
+    for n, linha in enumerate(linhas):
         u = up(linha)
         if "CALIBRE DE USO RESTRITO" in u:
             estado["uso"] = "restrito"
@@ -105,8 +143,15 @@ def ler_texto(texto, estado):
             estado["calibre"] = limpa(mc.group(1))
             continue
         m = RE_LINHA.match(linha)
-        if m:
-            regs.append(registro(m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6), estado["calibre"], estado["uso"], m.group(7)))
+        if m and (not m.group(1) or RE_ESPECIE.search(up(m.group(1)))):
+            hora = m.group(5) or ""
+            if not hora:  # modelo com a espécie: a hora fica sozinha na linha de baixo
+                h = next((RE_SO_HORA.match(x) for x in linhas[n + 1:n + 3] if RE_SO_HORA.match(x)), None)
+                hora = h.group(1) if h else ""
+            sigma, qtd, evento = separa(m.group(6) or "")
+            if not hora and not evento and qtd == "0":
+                continue  # não é linha de evento (ex.: uma data solta)
+            regs.append(registro(m.group(2), m.group(3), m.group(4), hora, sigma, qtd, estado["calibre"], estado["uso"], evento, m.group(1) or ""))
     return regs
 
 

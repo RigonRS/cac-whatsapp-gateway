@@ -16,7 +16,7 @@ LIBERADAS = [
     "processos_do_cliente", "detalhar_processo", "armas_do_cliente", "documentos_do_cliente",
     "dados_ibama_do_cliente", "orcamentos_do_cliente", "pagamentos_do_cliente", "situacao_acervo",
     "detalhes_cliente", "relatorio_orcamentos", "tabela_de_valores", "simular_orcamento",
-    "relatorio_gru_pendentes", "relatorio_movimentacoes", "relatorio_acessos_portal",
+    "relatorio_gru_pendentes", "vencimentos_gru", "relatorio_movimentacoes", "relatorio_acessos_portal",
     "relatorio_extras", "consultar_clientes", "consultar_processos", "clubes_de_tiro",
     "relatorio_validades", "consultar_orcamentos",
 ]
