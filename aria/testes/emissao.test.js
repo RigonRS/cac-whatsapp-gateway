@@ -39,16 +39,18 @@ test('entende o pedido por script; na dúvida deixa para o Claude', () => {
 
 // ---- Mesmo texto do Gestão ----
 const GESTAO = process.env.GESTAO_APP || path.join(__dirname, '..', '..', '..', 'cac-gestao-git', 'app.js');
+const OUTORGADO = '<strong>Outorgado:</strong> <strong>Fulana</strong>, brasileira, com endereço comercial na rua tal.';
 test('o texto é igual ao que o Gestão imprime', { skip: !fs.existsSync(GESTAO) && 'sem o app.js do Gestão por perto' }, async () => {
   const src = fs.readFileSync(GESTAO, 'utf8').replace(/\r\n/g, '\n'), pega = (n) => { const m = src.match(new RegExp(`^(?:async )?function ${n}\\([\\s\\S]*?^}$`, 'm')); assert.ok(m, 'não achei ' + n); return m[0]; };
   const nomes = ['fmtCPF', 'fmtDate', 'dataPorExtenso', 'hojeISO', 'esc', '_temSegundoEndereco', '_clienteDocData', '_nacionalidadeExtenso', 'enderecoCompletoCliente', '_declEndRegistrado', '_declEndTexto', '_gerarAnexoCCliente', '_gerarDSACliente', '_gerarProcuracaoCliente', 'gerarFormCorrecaoCR', 'gerarDeclInexistenciaArmaAtirador', '_gerarDeclResidencia5'];
   const saiu = [], campo = { 'decl5-ini1': '2021', 'decl5-fim1': '2024', 'decl5-ini2': '2024', 'decl5-fim2': '2026' };
-  const c = { Intl, Date, window: {}, saiu, imprimirDocumento: (h) => saiu.push(h), avisoDadosFaltando: async () => true, _camposDocPessoa: () => [], showLoading() {}, hideLoading() {}, toast(m) { throw new Error(m); }, _declSalvasGravar: async () => {}, _paginaDocProcurador: async () => '',
+  const c = { Intl, Date, window: {}, saiu, imprimirDocumento: (h) => saiu.push(h), avisoDadosFaltando: async () => true, _camposDocPessoa: () => [], showLoading() {}, hideLoading() {}, toast(m) { throw new Error(m); }, _declSalvasGravar: async () => {}, _dadosProcurador: async () => ({ texto: OUTORGADO, pagina: '' }),
     document: { getElementById: (i) => (campo[i] ? { value: campo[i] } : null), querySelector: () => ({ value: '2' }), querySelectorAll: () => [{ querySelector: (q) => ({ value: { '.decl5-add-end': 'Rua Velha, 5', '.decl5-add-ini': '2020', '.decl5-add-fim': '2021' }[q] }) }] } };
   vm.createContext(c); vm.runInContext(nomes.map(pega).join('\n'), c);
   const puro = (h) => h.replace(/<embed[^>]*>/g, '').replace(/<br\/?>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"').replace(/\s+/g, ' ').replace(/ ([,.)])/g, '$1').trim();
   const meu = (bl) => puro(bl.map((b) => (b.t === 'assina' ? b.linhas.join(' ') : b.t === 'tabela' ? b.linhas.map((l) => [l.titulo, l.sec, l.larga, l.rot, l.val].filter(Boolean).join(' ')).join(' ') : b.x)).join(' '));
-  const outorgado = src.match(/<p>(<strong>Outorgado:<\/strong>[^`$]{40,900}?)<\/p>/)[1], datas = { emissao: '2020-02-03', atual: '2026-01-02', correta: '2030-01-31' }, hoje = c.hojeISO();
+  assert.doesNotMatch(src, /portadora? do RG \d|CPF de nº \d/, 'RG e CPF do procurador não podem voltar para o site');
+  const outorgado = OUTORGADO, datas = { emissao: '2020-02-03', atual: '2026-01-02', correta: '2030-01-31' }, hoje = c.hojeISO();
   const anos = { ini1: '2021', fim1: '2024', ini2: '2024', fim2: '2026', adicionais: [{ end: 'Rua Velha, 5', i: '2020', f: '2021' }] };
   for (const [n, cl] of [[1, FULANO], [2, DOIS]]) {
     c.cl = cl; c.dd = datas; c.window._clienteEmissaoDocs = cl;
@@ -148,19 +150,18 @@ test('falha no envio: o que não saiu pode repetir; sem confirmação não repet
   modo = 'mudo'; await t.diga('faça a DSA do fulano de tal da conceição'); const m = t.cartao(); r = await t.e.agir(m.id, 'Matheus', { acao: 'enviar', numero: m.numero }); assert.equal(r.cartao.situacao, 'incerto'); await assert.rejects(t.e.agir(m.id, 'Matheus', { acao: 'enviar', numero: m.numero }), /concluído/);
 });
 
-test('procuração: texto vem do Gestão, documento só da pasta de dados; fora do ar usa a cópia', async (ctx) => {
+test('procuração: tudo do procurador vem da pasta de dados; fora do ar usa a cópia', async (ctx) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aria-pr-')); ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  let fora = false, agora = Date.now(), doc = null; const urls = [], lidos = [];
-  const graph = { lerDadosInterno: async (n) => { lidos.push(n); if (fora) throw new Error('fora'); return doc; } };
-  const baixar = async (u) => { urls.push(u); if (fora) throw new Error('fora'); return new Response('x `<p><strong>Outorgado:</strong> <strong>Fulana</strong>, brasileira, com endereço comercial na rua tal.</p>` y'); };
-  const p = criarProcurador({ graph, dataDir: dir, site: 'http://x', agora: () => agora, baixar });
-  await assert.rejects(p.dados(), /Falta guardar o documento do procurador/);
-  doc = { conteudo: Buffer.from('%PDF-1.4 um').toString('base64') }; let r = await p.dados();
+  let fora = false, doc = null; const lidos = [], b64 = (t) => Buffer.from(t).toString('base64');
+  const graph = { lerDadosInterno: async (n) => { lidos.push(n); if (fora) throw new Error('fora'); return doc; } }, p = criarProcurador({ graph, dataDir: dir });
+  await assert.rejects(p.dados(), /Falta guardar o documento e o RG e o CPF/);
+  doc = { conteudo: b64('%PDF-1.4 um') }; await assert.rejects(p.dados(), /Falta guardar o RG e o CPF/);
+  doc.outorgado = OUTORGADO; let r = await p.dados();
   assert.equal(r.outorgado, '<b>Outorgado:</b> <b>Fulana</b>, brasileira, com endereço comercial na rua tal.'); assert.equal(fs.readFileSync(r.pdf, 'utf8'), '%PDF-1.4 um');
-  doc = { conteudo: Buffer.from('%PDF-1.4 dois').toString('base64') }; r = await p.dados(); assert.equal(fs.readFileSync(r.pdf, 'utf8'), '%PDF-1.4 dois', 'documento trocado vale na hora');
-  assert.deepEqual([...new Set(urls)], ['http://x/app.js'], 'o documento nunca é buscado no site'); assert.deepEqual([...new Set(lidos)], ['procurador_doc']);
-  fora = true; agora += 2 * 86400000; r = await p.dados(); assert.ok(r.outorgado && fs.existsSync(r.pdf));
-  await assert.rejects(criarProcurador({ graph, dataDir: path.join(dir, 'b'), baixar }).dados(), /Não consegui buscar/);
+  doc = { ...doc, conteudo: b64('%PDF-1.4 dois') }; r = await p.dados(); assert.equal(fs.readFileSync(r.pdf, 'utf8'), '%PDF-1.4 dois', 'documento trocado vale na hora');
+  assert.deepEqual([...new Set(lidos)], ['procurador_doc']);
+  fora = true; r = await p.dados(); assert.ok(r.outorgado && fs.existsSync(r.pdf));
+  await assert.rejects(criarProcurador({ graph, dataDir: path.join(dir, 'b') }).dados(), /Não consegui buscar/);
 });
 
 test('porta interna: só com assinatura, só de dentro, e registra na conversa', async (ctx) => {
